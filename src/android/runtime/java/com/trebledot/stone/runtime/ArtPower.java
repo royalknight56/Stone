@@ -1,66 +1,25 @@
 package com.trebledot.stone.runtime;
 
 import android.os.IBinder;
-import android.os.IInterface;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.os.WorkSource;
 import java.lang.reflect.Method;
-import java.util.IdentityHashMap;
-import java.util.Map;
-import java.util.function.BooleanSupplier;
 
-/** Per-APK wake lock tokens; the user Service owns the Windows sleep inhibitor. */
+/** Power state for a session without a host sleep inhibitor. */
 final class ArtPower {
     private final ArtPackage apk;
-    private final Map<IBinder, IInterface> locks = new IdentityHashMap<>();
-    private final Handler main = new Handler(Looper.getMainLooper());
     private final boolean permission;
-    private final boolean canInhibitSleep, hasBatterySaver;
-    private final BooleanSupplier batterySaver;
-    private int jobs;
-    private volatile boolean changing, required;
-    boolean hasRequests() { return changing || required; }
-    private void request(boolean value) {
-        if (!canInhibitSleep) throw new UnsupportedOperationException("Host sleep inhibition is unavailable");
-        changing = true;
-        try { setRequired(value); required = value; }
-        finally { changing = false; }
-    }
-    ArtPower(ArtPackage apk) {
-        this(apk, true, true, ArtPower::saver);
-    }
-    static ArtPower withoutSleepInhibitor(ArtPackage apk, int batterySaver) {
-        return new ArtPower(apk, false, batterySaver == 0 || batterySaver == 1, () -> batterySaver == 1);
-    }
-    private ArtPower(ArtPackage apk, boolean canInhibitSleep, boolean hasBatterySaver, BooleanSupplier batterySaver) {
+    private final boolean hasBatterySaver;
+    private final boolean batterySaver;
+
+    ArtPower(ArtPackage apk, int batterySaver) {
         this.apk = apk;
-        this.canInhibitSleep = canInhibitSleep;
-        this.hasBatterySaver = hasBatterySaver;
-        this.batterySaver = batterySaver;
+        hasBatterySaver = batterySaver == 0 || batterySaver == 1;
+        this.batterySaver = batterySaver == 1;
         permission = apk.packageInfo.requestedPermissions != null
             && java.util.Arrays.asList(apk.packageInfo.requestedPermissions).contains("android.permission.WAKE_LOCK");
     }
-    private static native void setRequired(boolean required);
-    private static native boolean saver();
-    synchronized void holdJob() {
-        if (jobs == Integer.MAX_VALUE) throw new IllegalStateException("Too many job power requests");
-        if (jobs == 0 && locks.isEmpty()) request(true);
-        jobs++;
-    }
-    synchronized void releaseJob() {
-        if (jobs <= 0) throw new IllegalStateException("Job power request underflow");
-        if (jobs == 1 && locks.isEmpty()) request(false);
-        jobs--;
-    }
-    private void notify(IInterface callback, boolean held) {
-        if (callback == null) return;
-        main.post(() -> {
-            try { Class.forName("android.os.IWakeLockCallback").getMethod("onStateChanged", boolean.class).invoke(callback, held); }
-            catch (ReflectiveOperationException error) { android.util.Log.w("StonePower", "Wake lock callback failed", error); }
-        });
-    }
+
     private void attribution(WorkSource source) throws ReflectiveOperationException {
         if (source != null && !(Boolean) WorkSource.class.getMethod("isEmpty").invoke(source))
             throw new SecurityException("Cross-UID wake lock attribution is unavailable");
@@ -82,29 +41,15 @@ final class ArtPower {
                 } else attribution((WorkSource) args[4]);
                 IBinder token = (IBinder) args[0];
                 if (token == null) throw new IllegalArgumentException("Wake lock token is required");
-                boolean existing = locks.containsKey(token);
-                if (!existing && locks.size() >= 1024) throw new IllegalStateException("Too many wake locks");
-                if (locks.isEmpty() && jobs == 0) request(true);
-                int callbackIndex = method.getName().equals("acquireWakeLockWithUid") ? 6 : 7;
-                IInterface callback = args.length > callbackIndex ? (IInterface) args[callbackIndex] : null;
-                locks.put(token, callback); notify(callback, true); return null;
+                throw new UnsupportedOperationException("Host sleep inhibition is unavailable");
             }
             case "releaseWakeLock":
-            case "releaseWakeLockAsync": {
-                ownPermission(); IBinder token = (IBinder) args[0];
-                if (!locks.containsKey(token)) return null;
-                if (locks.size() == 1 && jobs == 0) request(false);
-                IInterface callback = locks.remove(token); notify(callback, false); return null;
-            }
+            case "releaseWakeLockAsync": ownPermission(); return null;
             case "updateWakeLockWorkSource": ownPermission(); attribution((WorkSource) args[1]); return null;
-            case "updateWakeLockCallback": {
-                ownPermission(); IBinder token = (IBinder) args[0];
-                if (!locks.containsKey(token)) throw new IllegalArgumentException("Wake lock is not held");
-                IInterface callback = (IInterface) args[1]; locks.put(token, callback); notify(callback, true); return null;
-            }
+            case "updateWakeLockCallback": ownPermission(); throw new IllegalArgumentException("Wake lock is not held");
             case "isWakeLockLevelSupported":
-            case "isWakeLockLevelSupportedWithDisplayId": return canInhibitSleep && (Integer) args[0] == PowerManager.PARTIAL_WAKE_LOCK;
-            case "isPowerSaveMode": return batterySaver.getAsBoolean();
+            case "isWakeLockLevelSupportedWithDisplayId": return false;
+            case "isPowerSaveMode": return batterySaver;
             case "isBatterySaverSupported": return hasBatterySaver;
             // Stone does not apply Android Doze or individual BatterySaverPolicy restrictions.
             case "areAutoPowerSaveModesEnabled":
@@ -115,7 +60,7 @@ final class ArtPower {
             case "isExemptFromLowPowerStandby": return true;
             case "getPowerSaveState": {
                 Class<?> builder = Class.forName("android.os.PowerSaveState$Builder"); Object state = builder.getConstructor().newInstance();
-                builder.getMethod("setGlobalBatterySaverEnabled", boolean.class).invoke(state, batterySaver.getAsBoolean());
+                builder.getMethod("setGlobalBatterySaverEnabled", boolean.class).invoke(state, batterySaver);
                 builder.getMethod("setBrightnessFactor", float.class).invoke(state, 1.0f);
                 return builder.getMethod("build").invoke(state);
             }

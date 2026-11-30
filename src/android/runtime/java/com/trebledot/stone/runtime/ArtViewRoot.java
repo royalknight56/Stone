@@ -14,7 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.InvocationTargetException;
 
-/** Connects the image's view root to the Windows software frame host. */
+/** Connects the image's view root to the Stone software frame host. */
 final class ArtViewRoot implements AutoCloseable {
     private final Activity activity;
     private final Object root;
@@ -26,7 +26,6 @@ final class ArtViewRoot implements AutoCloseable {
     private android.graphics.Rect dirty;
     private Field animating, ignoreDirtyState;
     private boolean layerValid;
-    private final ArtSurfaceViews surfaces = new ArtSurfaceViews();
 
     private ArtViewRoot(Activity activity) throws ReflectiveOperationException {
         this.activity = activity;
@@ -38,7 +37,7 @@ final class ArtViewRoot implements AutoCloseable {
         field(root, "mView").set(root, view);
         field(info, "mRootView").set(info, view);
         field(info, "mWindowVisibility").setInt(info, View.VISIBLE);
-        // Windows owns software frame layout and presentation. Keep mAdded false:
+        // Stone owns software frame layout and presentation. Keep mAdded false:
         // ViewRoot's SurfaceFlinger traversal must not allocate Android surfaces.
         invoke(View.class, view, "assignParent", new Class<?>[]{ViewParent.class}, root);
         attached = true;
@@ -157,8 +156,6 @@ final class ArtViewRoot implements AutoCloseable {
     }
 
     /** Reuse the Activity raster until the image reports damage or animation. */
-    void updateSurfaces() throws ReflectiveOperationException { surfaces.update(view); }
-
     boolean draw(android.graphics.Canvas canvas, ArtSoftwareRipples ripples, boolean force)
             throws ReflectiveOperationException {
         int width = canvas.getWidth(), height = canvas.getHeight();
@@ -177,8 +174,8 @@ final class ArtViewRoot implements AutoCloseable {
         // Like ViewRootImpl, notify draw observers before deciding whether
         // damage needs painting; deferred framework work may invalidate here.
         view.getViewTreeObserver().dispatchOnDraw();
-        boolean surfaceChanged = surfaces.update(view);
-        boolean redraw = force || surfaceChanged || !layerValid || view.isDirty() || !dirty.isEmpty() || animating.getBoolean(root);
+        ArtSurfaceViews.suppressCompositor(view);
+        boolean redraw = force || !layerValid || view.isDirty() || !dirty.isEmpty() || animating.getBoolean(root);
         if (redraw) {
             // Consume before drawing: invalidation issued by onDraw must survive
             // for the following frame, including legacy View animations.
@@ -198,7 +195,6 @@ final class ArtViewRoot implements AutoCloseable {
                 if (ignoreDirtyState != null) ignoreDirtyState.setBoolean(info, ignored);
             }
         }
-        surfaces.draw(canvas);
         canvas.drawBitmap(layer, 0, 0, null);
         return redraw;
     }
@@ -232,13 +228,11 @@ final class ArtViewRoot implements AutoCloseable {
         ((android.graphics.Rect) field(frames, "displayFrame").get(frames)).set(0, 0, displayWidth, displayHeight);
     }
 
-    void stopSurfaceProducers() { surfaces.stopProducers(); }
     @Override public void close() throws ReflectiveOperationException {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
             throw new IllegalStateException("ART view root must be detached on the main thread");
         if (!attached) return;
         ArtServices.windows.clearActivityFocus(activity);
-        surfaces.close();
         try { invoke(View.class, view, "dispatchDetachedFromWindow", new Class<?>[0]); }
         finally {
             try {

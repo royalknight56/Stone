@@ -73,19 +73,6 @@ public final class ArtPackage implements Closeable {
 
     /** Takes ownership of a new, independent AssetManager supplied by the native ART host. */
     public static ArtPackage open(AssetManager assets, String apk, String dataDirectory) throws IOException {
-        return open(assets, apk, dataDirectory, false, false);
-    }
-
-    public static ArtPackage openApplication(AssetManager assets, String apk) throws IOException {
-        return open(assets, apk, "/data/data", true, false);
-    }
-
-    /** Production entry: a trusted older APK remains an alias for its installed update. */
-    static ArtPackage openCurrentApplication(AssetManager assets, String apk) throws IOException {
-        return open(assets, apk, "/data/data", true, true);
-    }
-
-    private static ArtPackage open(AssetManager assets, String apk, String dataDirectory, boolean packageDirectory, boolean followInstalled) throws IOException {
         if (assets == null || apk == null || dataDirectory == null) throw new NullPointerException("ART package inputs");
         ResourcesProvider provider = null;
         ResourcesLoader loader = new ResourcesLoader();
@@ -114,39 +101,9 @@ public final class ArtPackage implements Closeable {
             ApplicationInfo application = manifest.application;
             if (!application.packageName.matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+"))
                 throw new IOException("Invalid application package name: " + application.packageName);
-            if (packageDirectory) data = new File(data, application.packageName).getCanonicalFile();
-            if (packageDirectory) {
-                PackageInfo installed = ArtPackageStore.registered(application.packageName);
-                if (followInstalled && installed != null && !source.getPath().equals(installed.applicationInfo.sourceDir)
-                        && !source.getPath().startsWith("/data/app/stone/")) {
-                    ArtPackageStore.validateLaunchSource(installed,source.getPath(),application.targetSdkVersion,manifest.info.getLongVersionCode());
-                    AssetManager replacement;
-                    try {
-                        java.lang.reflect.Constructor<AssetManager> constructor = AssetManager.class.getDeclaredConstructor();
-                        constructor.setAccessible(true); replacement = constructor.newInstance();
-                    } catch (ReflectiveOperationException error) { throw new IOException("Cannot create installed application resources",error); }
-                    return open(replacement,installed.applicationInfo.sourceDir,dataDirectory,true,true);
-                }
-                if (installed != null && source.getPath().equals(installed.applicationInfo.sourceDir)) {
-                    if (!data.getPath().equals(installed.applicationInfo.dataDir))
-                        throw new IOException("Installed application data does not match the package registry");
-                    ArtBoot.bindApplicationUid(installed.applicationInfo.uid);
-                } else if (source.getPath().startsWith("/data/app/stone/")) {
-                    throw new IOException("Managed APK is no longer the registered application version");
-                }
-            }
             if (!application.enabled) throw new IOException("Application is disabled: " + application.packageName);
             if (application.minSdkVersion > Build.VERSION.SDK_INT)
                 throw new IOException("APK requires Android API " + application.minSdkVersion);
-            if (packageDirectory) {
-                ArtProcess.validate(application, manifest.components.values());
-                ArtBoot.lockApplication(application.packageName);
-            }
-            if (packageDirectory && source.getPath().startsWith("/data/app/stone/")) {
-                PackageInfo current = ArtPackageStore.registered(application.packageName);
-                if (current == null || !source.getPath().equals(current.applicationInfo.sourceDir))
-                    throw new IOException("Managed APK changed before the application lock was acquired");
-            }
             if (!data.isDirectory() && !data.mkdirs()) throw new IOException("Cannot create application data: " + data);
             File deviceProtectedData = new File(data, "device-protected");
             if (!deviceProtectedData.isDirectory() && !deviceProtectedData.mkdirs())

@@ -27,7 +27,7 @@ def compile_dex(jdk, build_tools, android_jar, directory, sources, compile_api=N
 
 
 def build_runtime_inputs(jdk, android_jar, runtime, staging):
-    # The hidden framework signature is a compile-only input, as on Windows.
+    # Hidden framework signatures are compile-only; ART supplies their implementations.
     api = staging / "api"
     api.mkdir()
     subprocess.run([jdk / "bin/javac", "--release", "11", "-cp", android_jar, "-d", api,

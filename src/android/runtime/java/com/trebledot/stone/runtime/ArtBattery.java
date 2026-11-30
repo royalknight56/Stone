@@ -3,79 +3,31 @@ package com.trebledot.stone.runtime;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.os.BatteryManager;
-import android.os.PowerManager;
 import android.util.Log;
 import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /** Android battery queries and broadcasts backed by host power status. */
 final class ArtBattery {
     private static final int UNKNOWN = 255;
-    private final ArtBroadcasts broadcasts;
     private final Method setProperty = Class.forName("android.os.BatteryProperty").getMethod("setLong", long.class);
-    private final ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread thread = new Thread(task, "Stone battery"); thread.setDaemon(true); return thread;
-    });
-    private volatile State state;
-    private final int warning, closeWarning;
-    private boolean sentLow;
+    private final State state;
 
-    ArtBattery(ArtBroadcasts broadcasts) throws ReflectiveOperationException {
-        this(broadcasts, null);
-    }
-
-    static ArtBattery fromSnapshot(ArtBroadcasts broadcasts, int[] snapshot) throws ReflectiveOperationException {
-        return new ArtBattery(broadcasts, java.util.Objects.requireNonNull(snapshot));
-    }
-
-    private ArtBattery(ArtBroadcasts broadcasts, int[] snapshot) throws ReflectiveOperationException {
-        this.broadcasts = broadcasts;
-        warning = Math.min(100, Math.max(config("config_criticalBatteryWarningLevel", 5), config("config_lowBatteryWarningLevel", 15)));
-        closeWarning = Math.min(100, warning + Math.max(0, config("config_lowBatteryCloseWarningBump", 5)));
-        try { state = new State(snapshot == null ? queryHostState() : snapshot, null, warning, closeWarning); }
-        catch (Exception error) { Log.w("StoneBattery", "Cannot read initial host power status", error); state = new State(new int[]{255, 255, 255, 255}, null, warning, closeWarning); }
-        sentLow = Boolean.TRUE.equals(state.low);
+    ArtBattery(ArtBroadcasts broadcasts, int[] snapshot) throws ReflectiveOperationException {
+        int warning = Math.min(100, Math.max(config("config_criticalBatteryWarningLevel", 5), config("config_lowBatteryWarningLevel", 15)));
+        State initial;
+        try { initial = new State(snapshot, warning); }
+        catch (IllegalArgumentException error) {
+            Log.w("StoneBattery", "Cannot read initial host power status", error);
+            initial = new State(new int[]{255, 255, 255, 255}, warning);
+        }
+        state = initial;
         broadcasts.publishSystem(state.intent(), true);
-        if (snapshot == null) monitor.scheduleWithFixedDelay(() -> {
-            try { publish(queryHostState()); }
-            catch (Exception error) { Log.w("StoneBattery", "Cannot refresh Windows power status", error); }
-        }, 1, 1, TimeUnit.SECONDS);
     }
-
-    private static native int[] queryHostState();
 
     private static int config(String name, int fallback) {
         Resources resources = Resources.getSystem();
         int id = resources.getIdentifier(name, "integer", "android");
         return id == 0 ? fallback : resources.getInteger(id);
-    }
-
-    private synchronized void publish(int[] raw) throws ReflectiveOperationException {
-        State previous = state;
-        State next = new State(raw, previous.low, warning, closeWarning);
-        if (Arrays.equals(previous.raw, next.raw)) return;
-        Intent changed = next.intent();
-        state = next;
-        broadcasts.publishSystem(changed, true);
-        if (previous.ac != UNKNOWN && next.ac != UNKNOWN && previous.ac != next.ac)
-            broadcast(next.ac == 1 ? Intent.ACTION_POWER_CONNECTED : Intent.ACTION_POWER_DISCONNECTED);
-        if (previous.status != BatteryManager.BATTERY_STATUS_UNKNOWN && next.status != BatteryManager.BATTERY_STATUS_UNKNOWN
-                && previous.charging() != next.charging())
-            broadcast(next.charging() ? BatteryManager.ACTION_CHARGING : BatteryManager.ACTION_DISCHARGING);
-        if (Boolean.TRUE.equals(next.low) && !Boolean.TRUE.equals(previous.low)) {
-            sentLow = true; broadcast(Intent.ACTION_BATTERY_LOW);
-        } else if (sentLow && next.level >= closeWarning) {
-            sentLow = false; broadcast(Intent.ACTION_BATTERY_OKAY);
-        }
-        if (previous.saver != UNKNOWN && next.saver != UNKNOWN && previous.saver != next.saver)
-            broadcast(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
-    }
-
-    private void broadcast(String action) throws ReflectiveOperationException {
-        broadcasts.publishSystem(new Intent(action).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY), false);
     }
 
     int jobConditions() {
@@ -105,20 +57,20 @@ final class ArtBattery {
                 setProperty.invoke(args[1], value); return 0;
             }
             case "getPropertyString": return null;
-            case "scheduleUpdate": return null; // The monitor owns refreshes.
+            case "scheduleUpdate": return null; // The session uses its startup power snapshot.
             default: throw new UnsupportedOperationException("ART battery properties: " + method.getName());
         }
     }
 
     private static final class State {
         final int[] raw;
-        final int ac, level, saver, status;
+        final int ac, level, status;
         final boolean absent;
         final Boolean low;
-        State(int[] values, Boolean previousLow, int warning, int closeWarning) {
+        State(int[] values, int warning) {
             if (values == null || values.length != 4) throw new IllegalArgumentException("Invalid host power status");
             for (int value : values) if (value < 0 || value > 255) throw new IllegalArgumentException("Invalid host power field");
-            raw = values.clone(); ac = raw[0] <= 1 ? raw[0] : UNKNOWN; saver = raw[3] <= 1 ? raw[3] : UNKNOWN;
+            raw = values.clone(); ac = raw[0] <= 1 ? raw[0] : UNKNOWN;
             absent = raw[1] != UNKNOWN && (raw[1] & 128) != 0;
             // A desktop without a battery is an always-supplied Android device.
             // Keep EXTRA_PRESENT=false while allowing charge/battery constraints.
@@ -130,7 +82,7 @@ final class ArtBattery {
                 : ac == 1 && !absent ? BatteryManager.BATTERY_STATUS_NOT_CHARGING : BatteryManager.BATTERY_STATUS_UNKNOWN;
             if (absent || ac == 1) low = false;
             else if (level < 0 || ac == UNKNOWN || status == BatteryManager.BATTERY_STATUS_UNKNOWN) low = null;
-            else low = Boolean.TRUE.equals(previousLow) ? level < closeWarning : level <= warning;
+            else low = level <= warning;
         }
         boolean charging() { return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL; }
         Intent intent() {

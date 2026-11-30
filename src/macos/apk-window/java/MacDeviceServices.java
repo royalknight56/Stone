@@ -21,7 +21,7 @@ final class MacDeviceServices {
     private volatile ApplicationDevices application;
 
     void install(Map<String, IBinder> services) throws ReflectiveOperationException {
-        ArtAudio audio = new ArtAudio(() -> false);
+        ArtAudio audio = new ArtAudio();
         services.put(Context.AUDIO_SERVICE, ArtServices.service("android.media.IAudioService", (instance, method, arguments) -> {
             switch (method.getName()) {
                 // With no system audio route, requests for optional UI feedback are silent.
@@ -149,9 +149,9 @@ final class MacDeviceServices {
         ApplicationDevices(ArtPackage apk, ArtBroadcasts broadcasts, int[] powerState) throws ReflectiveOperationException {
             packageName = apk.applicationInfo.packageName;
             media = new ArtMediaSessions(apk, 0, () -> false);
-            wifi = ArtWifi.withoutAdapter(apk, broadcasts);
-            power = ArtPower.withoutSleepInhibitor(apk, powerState[3]);
-            battery = ArtBattery.fromSnapshot(broadcasts, powerState);
+            wifi = new ArtWifi(apk, broadcasts);
+            power = new ArtPower(apk, powerState[3]);
+            battery = new ArtBattery(broadcasts, powerState);
         }
     }
 }

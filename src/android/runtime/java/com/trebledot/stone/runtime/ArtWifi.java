@@ -7,73 +7,23 @@ import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.IBinder;
-import android.util.Log;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
-/** Shared WLAN information comes from the Service's asynchronous Windows cache. */
+/** Wi-Fi capability queries for an Android session without a wireless adapter. */
 final class ArtWifi {
-    private static native long[] queryHostState();
     private final ArtPackage apk;
-    private final boolean available;
     private final Map<IBinder,String> multicast = new HashMap<>();
-    private volatile long[] state;
-    ArtWifi(ArtPackage apk, ArtBroadcasts broadcasts, boolean available) throws ReflectiveOperationException {
-        this(apk, broadcasts, available, null);
-    }
-    static ArtWifi withoutAdapter(ArtPackage apk, ArtBroadcasts broadcasts) throws ReflectiveOperationException {
-        return new ArtWifi(apk, broadcasts, false, new long[]{WifiManager.WIFI_STATE_DISABLED, 0, 0, 0, 0, 0, 0, 0, 0});
-    }
-    private ArtWifi(ArtPackage apk, ArtBroadcasts broadcasts, boolean available, long[] snapshot) throws ReflectiveOperationException {
+    private final long[] state = {WifiManager.WIFI_STATE_DISABLED, 0, 0, 0, 0, 0, 0, 0, 0};
+
+    ArtWifi(ArtPackage apk, ArtBroadcasts broadcasts) throws ReflectiveOperationException {
         this.apk = apk;
-        this.available = available;
-        state = snapshot == null ? read() : snapshot;
-        publish(broadcasts,state,state);
-        if (snapshot != null) return;
-        Executors.newSingleThreadScheduledExecutor(action -> {
-            Thread thread = new Thread(action,"Stone Wi-Fi state"); thread.setDaemon(true); return thread;
-        }).scheduleWithFixedDelay(() -> {
-            try {
-                long[] previous = state, next = read(); state = next;
-                if (!Arrays.equals(Arrays.copyOf(previous,8),Arrays.copyOf(next,8))) publish(broadcasts,previous,next);
-            } catch (Exception error) { Log.w("StoneWifi","Cannot publish cached WLAN state",error); }
-        },1,1,TimeUnit.SECONDS);
+        publish(broadcasts, state, state);
     }
-    static boolean available() {
-        // Framework hardware features are immutable. During ART startup, before
-        // creating the Application/UI, allow the asynchronous first sample to arrive.
-        long deadline = android.os.SystemClock.uptimeMillis()+3000;
-        do {
-            long[] current = read();
-            if (current[8] != 0) return current[2] != 0;
-            try { Thread.sleep(10); }
-            catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); return false; }
-        } while (android.os.SystemClock.uptimeMillis() < deadline);
-        return false;
-    }
-    boolean hasFeature(String name, int version) {
-        return available && android.content.pm.PackageManager.FEATURE_WIFI.equals(name) && version <= 0;
-    }
-    android.content.pm.FeatureInfo[] features() { return features(available); }
-    static android.content.pm.FeatureInfo[] features(boolean available) {
-        if (!available) return new android.content.pm.FeatureInfo[0];
-        android.content.pm.FeatureInfo info = new android.content.pm.FeatureInfo();
-        info.name = android.content.pm.PackageManager.FEATURE_WIFI;
-        return new android.content.pm.FeatureInfo[]{info};
-    }
-    private static long[] read() {
-        long[] value = queryHostState();
-        if (value == null || value.length != 9 || value[0] < 0 || value[0] > 4 || value[1] < 0 || value[1] > 1 || value[8] < 0)
-            throw new IllegalStateException("Invalid cached WLAN state");
-        for (int index = 2; index < 8; ++index) if (value[index] < 0 || value[index] > 0xffffffffL)
-            throw new IllegalStateException("Invalid cached WLAN address");
-        return value;
-    }
+
     private void permission(String name) {
         if (apk.packageInfo.requestedPermissions == null || !Arrays.asList(apk.packageInfo.requestedPermissions).contains(name))
             throw new SecurityException("The application did not declare "+name);

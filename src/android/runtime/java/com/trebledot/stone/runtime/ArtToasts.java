@@ -14,7 +14,7 @@ import android.widget.Toast;
 import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 
-/** Foreground transient feedback, rendered by the image rather than Windows notification history. */
+/** Foreground Android toast windows rendered by the image. */
 final class ArtToasts {
     private static final int MAX_PENDING = 5;
     private final Handler main = new Handler(Looper.getMainLooper());

@@ -1,48 +1,44 @@
 # Logging and diagnostics
 
-Diagnostics identify process and application state; they do not establish functional compatibility or performance. When reporting a problem, distinguish the host architecture, image API/ABI, executor, APK identity, actual arguments, and failure stage.
+The App Library keeps the latest `launch.log` beside each managed APK under `~/Library/Application Support/Stone/App Library/packages/`. If an app row reports **Launch failed**, open it to see the error and open the log when available. CLI runs send Android output and runner diagnostics to the terminal. Redirect standard output and error to a file to retain both. The dedicated window frame pipe carries frame and clipboard data.
 
-## Client logs
+When reporting an issue, include `sw_vers`, the Mac chip, the commit, the image revision and ABI, and the APK package and version. Record whether the profile was fresh or reused, whether the first Android frame appeared, and the failing action. Include the first error and nearby lines. Remove credentials and private data from shared logs.
 
-Process output uses `%LOCALAPPDATA%\Trebledot Productions\Stone\Logs` as its root, with a subdirectory named after the executable (without `.exe`):
+## APK window smoke test
 
-- Client applications: `StoneClient/Applications/<packageName>-<timestamp>.log`.
-- Client operations: `StoneClient/Operations/<operation>-<timestamp>.log`.
-- User-session Service broker: `StoneService/<timestamp>.log`.
-- Other processes using the process logger use their own executable name and `<timestamp>.log`.
+Build the signed click counter using the [build guide](build.md). Import `bin/macos-arm64/Debug/test/apk-window/click-counter.apk` in an [isolated library](../usage.md#app-library) or start it with the [CLI command](../usage.md#run-an-apk-from-terminal).
 
-The timestamp is local startup time in `yyyyMMdd-HHmmss-fffffff` format (seven fractional second digits). Filenames do not include process or thread IDs; records retain the process ID as `[p-<pid>]` for diagnostics. A filename collision selects a new timestamp without overwriting the existing file. Each process retains stdout and stderr in one file. Files are created only when a nonempty record is written, so silent runs leave no empty logs. Parent directories are created as needed without requiring a writable installation directory.
+The APK opens in a separate window. Click **Add one** and confirm **Clicks** increases. The log contains `ClickCounterActivity.onClick` and the new count. Close the window to end the ART session.
 
-For `--package`, Client attaches the requested package name before application launch. For `--apk`, it initially logs as `Operations/launch-apk-...`, then moves that same file into `Applications` with the actual package name when Android resolves it, retaining all startup records. Failures before package resolution, including duplicate APK launches, retain the named operation log.
+## Headless ART smoke test
 
-Package-management logs use operation names `package-list`, `package-install`, and `package-uninstall`. Other operation names are `startup` (before argument handling), `arguments` (argument validation), `help`, `isolated-worker`, and `launch-package` (before a valid package name can be attached). These names identify the command even when no application package is available. Existing logs from earlier layouts are retained in place and are not automatically migrated.
+After [preparing the runtime](build.md#prepare-the-system-image-and-art), run the smoke test to check DEX execution without a window. Use the same `jdk` and `build_tools` from the build guide.
 
-`STONE_LOG_DIRECTORY` can select an absolute log root for isolated diagnostic runs; executable subdirectories are still appended. CTest sets it under the Debug test tree. This override applies to both process logs and Android journals, independently of `--data-dir`. See [Windows packages](../windows/packaging.md) for installation layouts.
+```sh
+mac_build="$PWD/build/macos-arm64"
+art_test="$PWD/bin/macos-arm64/Debug/test/art-probe"
+mkdir -p "$art_test/dex"
+"$jdk/bin/javac" --release 11 -d "$art_test/dex" test/macos/art/ArtSmoke.java
+JAVA_HOME="$jdk" "$build_tools/d8" --min-api 35 --output "$art_test/dex" \
+  "$art_test/dex/com/trebledot/stone/probe/ArtSmoke.class"
+python3 tools/macos/run_art.py --loader "$mac_build/loader/release/linux-run" \
+  --image "$mac_build/android16-art" --art "$mac_build/art-runtime" \
+  --dex "$art_test/dex/classes.dex" --main com.trebledot.stone.probe.ArtSmoke \
+  --scratch "$art_test"
+```
 
-When troubleshooting, distinguish image preparation, ELF loading, VM initialization, application components, and window creation. A timeout or process exit does not mean the application became ready.
+The smoke test prints `Stone ART DEX smoke result: 42` after a managed thread writes to an array and the main thread reads it.
 
-Missing libraries, unresolved imports, and unsupported ARM64 host calls are different errors. A library being present, a symbol resolving, or a VM being created does not establish correct API semantics or page content. See [native compatibility layers](../architecture/native-layers.md) for loading boundaries.
+## ELF and heap probes
 
-## Windows service diagnostics
+The `StoneMacArtProbe` target tests earlier stages. It extracts the stock ARM64 `libart.so` from Android SDK image `system-images;android-34;default;arm64-v8a` revision 2, verifies its hash, maps its ELF segments, and calls `JNI_GetCreatedJavaVMs`. It also tries to reserve a page below 4 GiB.
 
-The installed SCM supervisor reports failures to the Windows Application event log with source `StoneService`. It does not create process text logs as LocalSystem. User-session brokers retain the ordinary process log behavior. Check `Get-Service StoneService` and the current user's `StoneService.exe --status` separately: a running SCM host does not prove that a session broker or an Android application is ready. Source-build `--serve` brokers do not require SCM registration.
+```sh
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64 --target StoneMacArtProbe
+bin/macos-arm64/Debug/StoneMacArtProbe \
+  "$sdk/system-images/android-34/default/arm64-v8a/system.img"
+bin/macos-arm64/Debug/StoneMacArtProbe --heap-window
+```
 
-## Android text logs
-
-Client asynchronously submits accepted Android text logs to Service, isolated by actual package name and data root. Service stores complete lines with a size limit in `Logs/Android/<data-identity>/<package>.log` under the default Stone user directory and deletes the application's journal when it is uninstalled. The data identity is a hash of the normalized application data path, keeping journals from different `--data-dir` roots separate. Existing journals in the former `data/system/stone/logcat` directory are not moved automatically.
-
-A restricted logcat dump is supported for the application's own UID. Exports use immutable paginated snapshots. A read interrupted by Service replacement fails explicitly rather than mixing old and new snapshots. Abrupt Client termination can lose unsubmitted batches. This is not device-wide logd and does not provide general shell/exec, access to other UIDs, continuous streaming, or arbitrary command arguments.
-
-## Software frames and thread information
-
-`STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` is a software frame; `state.txt` contains the current Activity, configuration, and ordinary View state, including View and window focus. For Compose, use the actual image as the reference.
-
-In the same directory, `capture.request` requests the next frame and `threads.request` requests a Java thread snapshot. `FLAG_SECURE` masks protected content; diagnostics cannot bypass [capture protection](../android/graphics-input.md#capture-protection).
-
-When frames stop advancing for at least one second, the watchdog appends main-thread samples to `stalls.txt`, up to 120 samples per window loop. Its first sample also replaces `stalled-threads.txt` with a Java thread snapshot, so collecting it does not depend on the stalled main loop servicing a request. Files can survive later launches; check their modification times and sample uptimes before attributing a stall to the current run.
-
-## Performance and experimental options
-
-Screenshots, thread stack collection, per-method logging, and native execution statistics perturb execution. For comparisons, fix the executable, image, APK, application data, window size, cache state, and actual compiler options. Keep troubleshooting diagnostics separate from formal timing runs.
-
-Image preparation, VM initialization, page content, input response, and per-frame drawing are different metrics. JIT publication, cache hits, fewer block dispatches, or sample counts do not directly establish application speedups or CPU-time proportions. See [ART](../runtime/art.md) and [translation caching](../runtime/arm64-translation-cache.md) for experimental configuration.
+Exit status `2` from the stock-library probe means the JNI query succeeded and macOS refused the low-address allocation. Status `0` means both checks passed. Status `1` means the input or another probe step failed. The `--heap-window` probe checks the alternate address range used by [patched ART](../runtime/art.md#arm64-execution).

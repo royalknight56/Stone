@@ -29,47 +29,28 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
-/** Service-owned job queue, with actual image JobService binding and callbacks in this ART. */
+/** Application-owned job queue, with actual image JobService binding and callbacks in this ART. */
 final class ArtJobs {
-    private static native boolean available();
-    private static native String[] exchange(String[] fields);
-    private static native void removePackage(String name) throws java.io.IOException;
-    static void packageRemoved(String name) throws java.io.IOException {
-        if (available()) removePackage(name);
-    }
     private final ArtPackage apk;
-    private final boolean enabled;
     private final Function<String[], String[]> transport;
-    private final boolean holdHostPower;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "Stone jobs"); thread.setDaemon(true); return thread;
     });
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, Boolean> completions = new ConcurrentHashMap<>();
-    private final AtomicInteger releases = new AtomicInteger();
     private volatile Context context;
     private boolean attached, warned;
-    private boolean suspended;
     private volatile boolean shuttingDown;
-    ArtJobs(ArtPackage apk) {
-        this(apk, ArtJobs::exchange, available(), true);
-    }
     ArtJobs(ArtPackage apk, Function<String[], String[]> transport) {
-        this(apk, transport, true, false);
-    }
-    private ArtJobs(ArtPackage apk, Function<String[], String[]> transport, boolean enabled, boolean holdHostPower) {
         this.apk = apk;
         this.transport = transport;
-        this.enabled = enabled;
-        this.holdHostPower = holdHostPower;
     }
     synchronized void attach(ArtApplication application) {
         context = application == null ? null : application.context;
-        if (!enabled || attached || application == null || !ArtProcess.current(apk).equals(apk.applicationInfo.processName)) return;
+        if (attached || application == null || !ArtProcess.current(apk).equals(apk.applicationInfo.processName)) return;
         attached = true; worker.scheduleWithFixedDelay(this::poll, 1000, 250, TimeUnit.MILLISECONDS);
     }
     private String[] request(String... fields) {
@@ -111,7 +92,6 @@ final class ArtJobs {
     }
     private int schedule(String name, JobInfo job) throws ReflectiveOperationException {
         validate(job);
-        if (!enabled) return JobScheduler.RESULT_FAILURE; // Standalone probes have no Client job profile.
         if (job.getTriggerContentUris() != null && job.getTriggerContentUris().length != 0
                 || job.getClipData() != null || (Boolean) JobInfo.class.getMethod("isUserInitiated").invoke(job)) {
             Log.w("StoneJobs", "Unsupported job " + job.getId() + ": idle=" + job.isRequireDeviceIdle() + " storage=" + job.isRequireStorageNotLow()
@@ -144,7 +124,6 @@ final class ArtJobs {
         int id = resources.getIdentifier(name, "integer", "android"); return id == 0 ? fallback : resources.getInteger(id);
     }
     private Map<String, List<JobInfo>> pending() {
-        if (!enabled) return new LinkedHashMap<>();
         for (int attempt = 0; attempt < 3; ++attempt) {
             Map<String, List<JobInfo>> result = new LinkedHashMap<>();
             int offset = 0; String revision = null;
@@ -167,11 +146,11 @@ final class ArtJobs {
                     throw new SecurityException("Cross-application scheduling is unavailable");
                 return schedule(namespace(args[0]), (JobInfo) args[1]);
             case "enqueue": return JobScheduler.RESULT_FAILURE; // Work-item queues require an additional ownership protocol.
-            case "cancel": if (enabled) request("cancel", namespace(args[0]), args[1].toString()); return null;
-            case "cancelAll": if (enabled) request("cancel-all"); return null;
-            case "cancelAllInNamespace": if (enabled) request("cancel-ns", namespace(args[0])); return null;
+            case "cancel": request("cancel", namespace(args[0]), args[1].toString()); return null;
+            case "cancelAll": request("cancel-all"); return null;
+            case "cancelAllInNamespace": request("cancel-ns", namespace(args[0])); return null;
             case "getPendingJob": {
-                if (!enabled) return null; String[] row = request("get", namespace(args[0]), args[1].toString());
+                String[] row = request("get", namespace(args[0]), args[1].toString());
                 return row.length == 0 ? null : decode(row[0]);
             }
             case "getAllPendingJobs": {
@@ -187,19 +166,8 @@ final class ArtJobs {
             default: throw new UnsupportedOperationException("ART job service: " + method.getName());
         }
     }
-    synchronized boolean retireIfIdle() {
-        if (!idle()) return false;
-        suspended = ArtSession.retire(); return suspended;
-    }
-    boolean idle() { return runs.isEmpty() && completions.isEmpty() && releases.get() == 0; }
-    void stopForShutdown() {
-        shuttingDown = true;
-        for (Run run : runs.values()) stop(run, 3);
-    }
     private synchronized void poll() {
-        if (suspended) return;
         try {
-            while (releases.get() > 0) { ArtServices.power.releaseJob(); releases.decrementAndGet(); }
             for (Map.Entry<String, Boolean> completion : completions.entrySet()) {
                 request("finish", completion.getKey(), completion.getValue() ? "1" : "0"); completions.remove(completion.getKey(), completion.getValue());
             }
@@ -214,14 +182,11 @@ final class ArtJobs {
                     JobInfo job;
                     try {
                         job = decode(command[4]);
-                        if (!holdHostPower) {
-                            // Application-owned snapshots cannot authorize a different component.
-                            validate(job);
-                            if (job.getId() != Integer.parseInt(command[3]))
-                                throw new IllegalArgumentException("Stored job ID does not match its lease");
-                        }
+                        // Application-owned snapshots cannot authorize a different component.
+                        validate(job);
+                        if (job.getId() != Integer.parseInt(command[3]))
+                            throw new IllegalArgumentException("Stored job ID does not match its lease");
                     } catch (RuntimeException invalid) {
-                        if (holdHostPower) throw invalid;
                         request("discard", command[1]);
                         Log.w("StoneJobs", "Discarded invalid application job", invalid);
                         return;
@@ -230,7 +195,6 @@ final class ArtJobs {
                     for (Run previous : runs.values()) if (previous.name.equals(run.name) && previous.job.getId() == run.job.getId()) {
                         completions.put(run.lease, true); return;
                     }
-                    if (holdHostPower) { ArtServices.power.holdJob(); run.power = true; }
                     runs.put(run.lease, run);
                     main.post(() -> { if (shuttingDown) complete(run, true); else bind(run); });
                 } catch (RuntimeException error) {
@@ -248,7 +212,7 @@ final class ArtJobs {
     }
     private final class Run implements ServiceConnection {
         final String lease, name; final JobInfo job; final boolean expired;
-        JobParameters parameters; Object service; boolean bound, started, stopSent, power; volatile boolean done; int stop = -1;
+        JobParameters parameters; Object service; boolean bound, started, stopSent; volatile boolean done; int stop = -1;
         Run(String lease, String name, JobInfo job, boolean expired) { this.lease = lease; this.name = name; this.job = job; this.expired = expired; }
         @Override public void onServiceConnected(ComponentName component, IBinder binder) {
             if (done) return;
@@ -310,6 +274,5 @@ final class ArtJobs {
     private void complete(Run run, boolean retry) {
         if (run.done) return; run.done = true; completions.put(run.lease, retry); runs.remove(run.lease, run);
         if (run.bound) { try { context.unbindService(run); } catch (RuntimeException error) { Log.w("StoneJobs", "Cannot unbind JobService", error); } }
-        if (run.power) { run.power = false; releases.incrementAndGet(); }
     }
 }

@@ -1,10 +1,6 @@
 # Build results
-[Bb]in/
-[Oo]bj/
+bin/
 build/
 
-# Visual Studio generated files
-.vs/
-
-# User-specific files
+# Local build settings
 CMakeUserPresets.json

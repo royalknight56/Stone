@@ -30,7 +30,7 @@ final class MacUserServices {
     }
 
     void bind(ArtPackage value) {
-        clipboard = ArtClipboard.localOnly(value.applicationInfo.packageName, USER);
+        clipboard = new ArtClipboard(value.applicationInfo.packageName, USER);
         ArtConfiguration.attachWindow(value);
         application = value;
     }

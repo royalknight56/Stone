@@ -569,7 +569,7 @@ public final class ApkWindow {
 
     private static int completePermissionRequest(String owner, Intent intent, IBinder caller, String who, int request) {
         if (request < 0 || installedManifest == null || !installedApplication.packageName.equals(owner)
-                || ArtPermissions.resolve(installedManifest, intent) == null) return -94;
+                || !ArtPermissions.matchesRequest(installedManifest, intent)) return -94;
         String[] names = intent.getStringArrayExtra(ArtPermissions.NAMES);
         Intent data = null;
         if (names != null) {
@@ -689,7 +689,7 @@ public final class ApkWindow {
         File jobsFile = new File(manifest.applicationInfo.dataDir, ".stone-jobs");
         ArtServices.jobs = new ArtJobs(manifest, new MacJobQueue(ApkWindow::jobConditions, jobsFile)::exchange);
         // Channels belong to the application even when the host cannot deliver system notifications.
-        ArtServices.notifications = ArtNotifications.localOnly(manifest, 0);
+        ArtServices.notifications = new ArtNotifications(manifest, 0);
         // Android's stock LoadedApk also appends the native search path for
         // Java-only APKs. Their private, empty ABI directory is a valid path.
         applicationInfo.nativeLibraryDir = ArtNativeLibraries.prepare(applicationInfo).getPath();
@@ -740,7 +740,7 @@ public final class ApkWindow {
         System.err.println("Stone ART attached Application " + application.getClass().getName());
         ArtApplication running = new ArtApplication(manifest, context, application, thread, loaded,
             () -> System.exit(0), true);
-        ArtServices.activities.setApplication(running, false);
+        ArtServices.activities.setApplication(running);
         instrumentation.callApplicationOnCreate(application);
         System.err.println("Stone ART completed Application.onCreate");
         return running;
@@ -807,7 +807,6 @@ public final class ApkWindow {
                       View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY));
         decor.layout(0, 0, WIDTH, HEIGHT);
         ArtSurfaceViews.suppressCompositor(decor);
-        root.updateSurfaces();
         android.view.ViewTreeObserver observer = decor.getViewTreeObserver();
         if (layout) observer.dispatchOnGlobalLayout();
         if (observer.dispatchOnPreDraw()) return;

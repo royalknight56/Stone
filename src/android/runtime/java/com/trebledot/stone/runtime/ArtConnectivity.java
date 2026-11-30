@@ -49,13 +49,6 @@ final class ArtConnectivity {
     private volatile int hostNetworkState;
     private int nextRequestId = 1;
 
-    ArtConnectivity() throws ReflectiveOperationException {
-        this(() -> {
-            int state = queryHostNetworkState();
-            return (state & INTERNET) == 0 ? state : state | VALIDATED;
-        });
-    }
-
     ArtConnectivity(java.util.function.IntSupplier networkState) throws ReflectiveOperationException {
         network = Network.class.getConstructor(int.class).newInstance(HOST_NETWORK_ID);
         // Seed the snapshot before the application starts. Host network queries
@@ -66,8 +59,6 @@ final class ArtConnectivity {
             publish();
         }, 1, 1, TimeUnit.SECONDS);
     }
-
-    private static native int queryHostNetworkState();
 
     Object call(Object instance, Method method, Object[] arguments) throws ReflectiveOperationException {
         switch (method.getName()) {

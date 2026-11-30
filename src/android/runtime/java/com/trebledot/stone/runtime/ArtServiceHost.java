@@ -151,11 +151,10 @@ final class ArtServiceHost {
                     if (type == -1) type = record.info.getForegroundServiceType();
                     if ((type & ~record.info.getForegroundServiceType()) != 0)
                         throw new IllegalArgumentException("Foreground service type is not declared in the manifest");
-                    ArtServices.notifications.startForeground(record.token, id, (Notification) args[3]);
+                    ArtServices.notifications.validateForeground((Notification) args[3]);
                     record.foregroundType = type;
                     record.foreground = true;
                 } else {
-                    ArtServices.notifications.stopForeground(record.token, (Integer) args[4]);
                     record.foregroundType = 0; record.foreground = false;
                 }
                 return null;
@@ -324,7 +323,6 @@ final class ArtServiceHost {
         for (Binding binding : record.bindings.values()) for (Connection connection : binding.clients)
             if ((connection.flags & Context.BIND_AUTO_CREATE) != 0) return;
         record.stopping = true;
-        ArtServices.notifications.destroyService(record.token);
         record.foreground = false; record.foregroundType = 0;
         services.remove(record.name, record);
         for (Binding binding : record.bindings.values()) for (Connection connection : binding.clients) connected(connection, true);

@@ -4,7 +4,6 @@ import android.app.UiModeManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.LocaleList;
-import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,51 +13,23 @@ import java.util.Properties;
 
 /** Host defaults and this application's explicit Android UI overrides. */
 public final class ArtConfiguration {
-    private static native String readHostState();
-    private static native int readDisplayDensity();
-    private static String hostState;
     private static LocaleList hostLocales = LocaleList.getEmptyLocaleList();
     private static boolean hostDark;
     private static LocaleList appLocales = LocaleList.getEmptyLocaleList();
     private static int appNight = -1;
     private static ArtPackage apk;
     private static int sequence = 1;
-    private static int windowWidth, windowHeight;
-    private static int displayDensity;
-    private static long nextPoll;
     private static final java.util.concurrent.atomic.AtomicInteger backgroundSaves = new java.util.concurrent.atomic.AtomicInteger();
     private ArtConfiguration() {}
     static void beginSave() { backgroundSaves.incrementAndGet(); }
     static void endSave() { backgroundSaves.decrementAndGet(); }
     static boolean hasPendingSave() { return backgroundSaves.get() != 0; }
 
-    public static synchronized void initialize() {
-        if (hostState == null) {
-            read(readHostState());
-            displayDensity = readDisplayDensity();
-            apply(false);
-        }
-    }
-
-    static synchronized void attach(ArtPackage value) {
-        initialize();
-        float density = Resources.getSystem().getDisplayMetrics().density;
-        attach(value, Math.max(1, Math.round(360 * density)), Math.max(1, Math.round(640 * density)));
-    }
-
     static synchronized void attachWindow(ArtPackage value) {
         Configuration config = current();
-        LocaleList locales = config.getLocales().isEmpty() ? LocaleList.getDefault() : config.getLocales();
-        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        read(locales.toLanguageTags() + (dark ? "|dark" : "|light"));
-        // The software window already initialized its display metrics.
-        attach(value, 0, 0);
-    }
-
-    private static void attach(ArtPackage value, int width, int height) {
+        hostLocales = config.getLocales().isEmpty() ? LocaleList.getDefault() : config.getLocales();
+        hostDark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         apk = value;
-        windowWidth = width;
-        windowHeight = height;
         Properties preferences = new Properties();
         File file = preferences();
         if (file.isFile()) try (FileInputStream input = new FileInputStream(file)) {
@@ -73,50 +44,12 @@ public final class ArtConfiguration {
         apply(false);
     }
 
-    private static void read(String state) {
-        if (state == null) throw new IllegalStateException("Windows UI configuration is missing");
-        String[] fields = state.split("\\|", -1);
-        if (fields.length != 2 || (!fields[1].equals("dark") && !fields[1].equals("light")))
-            throw new IllegalStateException("Invalid Windows UI configuration");
-        LocaleList locales = LocaleList.forLanguageTags(fields[0]);
-        if (locales.isEmpty()) throw new IllegalStateException("Windows UI language list is empty");
-        hostLocales = locales;
-        hostDark = fields[1].equals("dark");
-        hostState = state;
-    }
-
-    static synchronized void poll() {
-        long now = SystemClock.uptimeMillis();
-        if (now < nextPoll) return;
-        nextPoll = now + 1000;
-        String state = readHostState();
-        if (!state.equals(hostState)) { read(state); apply(true); }
-    }
-
-    static synchronized LocaleList systemLocales() { initialize(); return hostLocales; }
+    static synchronized LocaleList systemLocales() { return hostLocales; }
     static synchronized LocaleList applicationLocales() { return appLocales; }
-    static synchronized int systemNightMode() { initialize(); return hostDark ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO; }
+    static synchronized int systemNightMode() { return hostDark ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO; }
     static synchronized int applicationNightMode() { return appNight; }
     static Configuration current() { return new Configuration(Resources.getSystem().getConfiguration()); }
     static boolean resizableWindow() { return apk != null && apk.resizableWindow(); }
-
-    static synchronized void resize(int width, int height) {
-        int density = readDisplayDensity();
-        if (windowWidth == width && windowHeight == height && displayDensity == density) return;
-        windowWidth = width; windowHeight = height;
-        displayDensity = density;
-        apply(true);
-    }
-
-    private static void geometry(Configuration config, android.util.DisplayMetrics metrics) {
-        if (windowWidth <= 0 || windowHeight <= 0) return;
-        try {
-            setWindowGeometry(config, metrics, windowWidth, windowHeight, resizableWindow());
-            if (ArtServices.display != null) ArtServices.display.resize(windowWidth, windowHeight, displayDensity);
-        } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("Could not update ART window geometry", error);
-        }
-    }
 
     static void setWindowGeometry(Configuration config, android.util.DisplayMetrics metrics,
                                   int width, int height, boolean resizable) throws ReflectiveOperationException {
@@ -188,13 +121,6 @@ public final class ArtConfiguration {
         Configuration config = new Configuration(previous);
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
         metrics.setTo(Resources.getSystem().getDisplayMetrics());
-        if (displayDensity > 0) {
-            config.densityDpi = metrics.densityDpi = displayDensity;
-            metrics.density = displayDensity / 160.0f;
-            metrics.scaledDensity = metrics.density * config.fontScale;
-            metrics.xdpi = metrics.ydpi = displayDensity * (96.0f / 160.0f);
-        }
-        geometry(config, metrics);
         config.setLocales(locales);
         config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
             | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
@@ -209,14 +135,6 @@ public final class ArtConfiguration {
             apk.resources.updateConfiguration(config, metrics);
         } catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not apply ART configuration", error); }
         Resources.getSystem().updateConfiguration(config, metrics);
-        if(ArtServices.display!=null) try { ArtServices.display.configurationChanged(config); }
-        catch(ReflectiveOperationException error) { throw new IllegalStateException("Could not update window context configuration",error); }
-        if(apk!=null && displayDensity > 0) try {
-            // Compose's cached text images already contain density-scaled
-            // pixels. New bitmap defaults must match the drawing Canvas so
-            // drawBitmap does not apply that density a second time.
-            android.graphics.Bitmap.class.getMethod("setDefaultDensity",int.class).invoke(null,displayDensity);
-        } catch(ReflectiveOperationException error) { throw new IllegalStateException("Could not update bitmap display density",error); }
         if (apk != null) try { UiModeManager.class.getMethod("invalidateNightModeCache").invoke(null); }
         catch (NoSuchMethodException olderImage) { /* Earlier Android images have no night-mode Binder cache. */ }
         catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not invalidate the ART night-mode cache", error); }

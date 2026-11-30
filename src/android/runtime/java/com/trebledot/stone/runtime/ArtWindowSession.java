@@ -82,7 +82,7 @@ final class ArtWindowSession {
             case "updateRequestedVisibleTypes":
             case "setInsets":
             case "onRectangleOnScreenRequested":
-            // Android edge gestures are not provided by this Win32 host.
+            // Android edge gestures are not provided by the software window.
             case "reportSystemGestureExclusionChanged":
                 return null;
             default: throw new UnsupportedOperationException("ART window session: " + method.getName());
@@ -287,7 +287,7 @@ final class ArtWindowSession {
     boolean captureSecure(Activity fallback) {
         Activity current = activeActivity != null ? activeActivity : ArtServices.activities.currentActivity(fallback);
         if (current != null && (current.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) return true;
-        // All visible Android windows share one Windows compositor surface.
+        // All visible Android windows share one compositor surface.
         // A secure child therefore protects that entire host surface.
         for (Child child : children.values()) {
             if (isActive(child) && child.view.getVisibility() == View.VISIBLE && child.view.getParent() != null
@@ -307,11 +307,6 @@ final class ArtWindowSession {
             clearFocus();
     }
 
-    void stopActivitySurfaceProducers(Activity activity) {
-        ArtViewRoot root=activityRoots.get(activity);
-        if(root!=null) root.stopSurfaceProducers();
-        for(Child child:children.values()) if(child.owner()==activity && child.software!=null) child.software.stopSurfaceProducers();
-    }
     void closeActivity(Activity activity) throws ReflectiveOperationException {
         clearActivityFocus(activity);
         if (touchTarget != null && touchTarget.owner() == activity) touchTarget = null;

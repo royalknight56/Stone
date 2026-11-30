@@ -7,7 +7,7 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
 
-/** Read-only settings for the Windows host. Unconfigured settings use framework defaults. */
+/** Read-only settings for the Android session. Unconfigured settings use framework defaults. */
 public final class ArtSettingsProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
@@ -45,5 +45,5 @@ public final class ArtSettingsProvider extends ContentProvider {
     @Override public Uri insert(Uri uri, ContentValues values) { throw readOnly(); }
     @Override public int update(Uri uri, ContentValues values, String selection, String[] arguments) { throw readOnly(); }
     @Override public int delete(Uri uri, String selection, String[] arguments) { throw readOnly(); }
-    private static SecurityException readOnly() { return new SecurityException("Windows host settings are read-only"); }
+    private static SecurityException readOnly() { return new SecurityException("Stone system settings are read-only"); }
 }

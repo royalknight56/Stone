@@ -9,7 +9,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ProviderInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.view.Display;
@@ -20,7 +19,6 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.lang.ref.WeakReference;
 
 /** Connects an APK to the selected image's application framework, without a zygote. */
 public final class ArtApplication {
@@ -28,7 +26,6 @@ public final class ArtApplication {
     public final Context context;
     public final Application application;
     private Application systemApplication;
-    private ArtPackageEvents packageEvents;
     private final Object thread;
     private final Object loadedApk;
     private final Runnable closeWindow;
@@ -80,11 +77,6 @@ public final class ArtApplication {
         }
     }
 
-    private ArtApplication(ArtPackage apk, Context context, Application application,
-            Object thread, Object loadedApk) {
-        this(apk, context, application, thread, loadedApk, ArtWindow::close, false);
-    }
-
     ArtApplication(ArtPackage apk, Context context, Application application,
             Object thread, Object loadedApk, Runnable closeWindow, boolean reportRunningTasks) {
         this.apk = apk;
@@ -107,8 +99,7 @@ public final class ArtApplication {
         String name = info.targetActivity == null ? info.name : info.targetActivity;
         Activity instance = instrumentation.newActivity(context.getClassLoader(), name, intent);
         if (apk.applicationInfo.metaData != null && apk.applicationInfo.metaData.getInt("flutterEmbedding",0) == 2) {
-            // The Windows Surface queue uses the existing ANGLE/OpenGL readback
-            // path. Android Impeller's Vulkan surface integration is unavailable.
+            // Android Impeller requires Vulkan surface integration that this host does not provide.
             intent.putExtra("enable-impeller",false);
         }
         IBinder token = existingToken == null ? ArtActivityToken.create() : existingToken;
@@ -155,23 +146,6 @@ public final class ArtApplication {
                 importance = Math.min(importance, android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE);
         }
         activityImportance = importance;
-    }
-
-    private void installRelaunchHandler() throws ReflectiveOperationException {
-        Handler handler = (Handler) invoke(thread.getClass(), thread, "getHandler", new Class<?>[0]);
-        Field callback = field(Handler.class, "mCallback");
-        Handler.Callback previous = (Handler.Callback) callback.get(handler);
-        int relaunch = field(Class.forName("android.app.ActivityThread$H"), "RELAUNCH_ACTIVITY").getInt(null);
-        callback.set(handler, (Handler.Callback) message -> {
-            if (message.what == relaunch) {
-                for (int index = 0; index < task.size(); index++) if (task.get(index).token == message.obj) {
-                    try { recreate(index, 0); }
-                    catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not recreate ART Activity", error); }
-                    return true;
-                }
-            }
-            return previous != null && previous.handleMessage(message);
-        });
     }
 
     private void attachActivity(Activity instance, IBinder token, ActivityInfo info, Intent intent, Instrumentation instrumentation, Object retained)
@@ -221,18 +195,9 @@ public final class ArtApplication {
 
     private Screen launch(ActivityInfo info, Intent intent, IBinder caller, String who, int request)
             throws ReflectiveOperationException {
-        return launch(info,intent,caller,who,request,null,null);
-    }
-    void launchExternal(ActivityInfo info, Intent intent, String route, android.content.ComponentName caller)
-            throws ReflectiveOperationException {
-        launch(info,intent,null,null,-1,route,caller);
-    }
-    private Screen launch(ActivityInfo info, Intent intent, IBinder caller, String who, int request,
-            String route, android.content.ComponentName remoteCaller) throws ReflectiveOperationException {
         if (Boolean.getBoolean("stone.diagnostics")) android.util.Log.i("StoneActivity","Launch " + info.name);
         Screen previous = top();
         Screen next = createActivity(info, intent, caller, who, request);
-        if (route != null) ArtServices.activities.attachExternal(next.token,route,remoteCaller);
         try {
             if (previous != null) pause(previous);
             task.add(next);
@@ -364,8 +329,7 @@ public final class ArtApplication {
                     }
                     recreate(index, relevant);
                 }
-                ArtAppearance.changed();
-            } catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not update ART activities for Windows configuration", error); }
+            } catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not update ART activities for the current configuration", error); }
         });
     }
 
@@ -425,7 +389,6 @@ public final class ArtApplication {
             if (screen.token != token) continue;
             if (Boolean.getBoolean("stone.diagnostics")) android.util.Log.i("StoneActivity","Finish " + screen.info.name + " result=" + resultCode);
             boolean wasTop = screen == top();
-            ArtServices.activities.finishExternal(token,resultCode,result);
             task.remove(i);
             publishRunningTask();
             destroy(screen);
@@ -476,7 +439,6 @@ public final class ArtApplication {
     }
     private void destroy(Screen screen, boolean recreating) throws ReflectiveOperationException {
         if (screen.phase == Phase.DESTROYED) return;
-        ArtServices.windows.stopActivitySurfaceProducers(screen.activity);
         try {
             pause(screen);
             stop(screen);
@@ -521,155 +483,6 @@ public final class ArtApplication {
     private static void requireMainThread() {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
             throw new IllegalStateException("Activity lifecycle requires the main Looper thread");
-    }
-
-    /** Called once on the prepared ART main thread. The APK must already be on its class path. */
-    @SuppressWarnings("unchecked")
-    public static ArtApplication start(ArtPackage apk) throws ReflectiveOperationException {
-        return start(apk, ClassLoader.getSystemClassLoader());
-    }
-
-    @SuppressWarnings("unchecked")
-    static ArtApplication start(ArtPackage apk, ClassLoader classLoader) throws ReflectiveOperationException {
-        Class<?> threadType = Class.forName("android.app.ActivityThread");
-        if (field(threadType, "sCurrentActivityThread").get(null) != null)
-            throw new IllegalStateException("An ART application is already running");
-        Class<?> loadedType = Class.forName("android.app.LoadedApk");
-        Class<?> compatibilityType = Class.forName("android.content.res.CompatibilityInfo");
-        Class<?> contextType = Class.forName("android.app.ContextImpl");
-        if (android.os.Looper.myLooper() == null || android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
-            throw new IllegalStateException("ART application startup requires the main Looper thread");
-        ArtBoot.setProcessName(ArtProcess.current(apk));
-        ArtRuntimeInit.initialize();
-        ArtPackageEvents packageEvents = null;
-        ArtServices.install(apk, classLoader);
-        ArtConfiguration.attach(apk);
-        field(android.content.pm.ApplicationInfo.class, "credentialProtectedDataDir")
-            .set(apk.applicationInfo, apk.applicationInfo.dataDir);
-        Object thread = construct(threadType, new Class<?>[0]);
-        Instrumentation instrumentation = new Instrumentation();
-        field(threadType, "mInstrumentation").set(thread, instrumentation);
-        field(threadType, "sMainThreadHandler").set(null, invoke(threadType, thread, "getHandler", new Class<?>[0]));
-        field(threadType, "sCurrentActivityThread").set(null, thread);
-        try {
-            Object loaded = construct(loadedType, new Class<?>[]{threadType,
-                android.content.pm.ApplicationInfo.class, compatibilityType, ClassLoader.class,
-                boolean.class, boolean.class, boolean.class}, thread, apk.applicationInfo,
-                field(compatibilityType, "DEFAULT_COMPATIBILITY_INFO").get(null), classLoader,
-                false, true, false);
-            // Explicit APKs use the loader supplied at VM creation; package-name
-            // launches use a PathClassLoader after resolving the durable index.
-            field(loadedType, "mClassLoader").set(loaded, classLoader);
-            field(loadedType, "mDefaultClassLoader").set(loaded, classLoader);
-            field(loadedType, "mResources").set(loaded, apk.resources);
-            ((Map<String, WeakReference<Object>>) field(threadType, "mPackages").get(thread))
-                .put(apk.applicationInfo.packageName, new WeakReference<>(loaded));
-            Class<?> boundType = Class.forName("android.app.ActivityThread$AppBindData");
-            Object bound = construct(boundType, new Class<?>[0]);
-            field(boundType, "info").set(bound, loaded);
-            field(boundType, "appInfo").set(bound, apk.applicationInfo);
-            field(boundType, "processName").set(bound, ArtProcess.current(apk));
-            field(threadType, "mBoundApplication").set(thread, bound);
-            Context context = (Context) invoke(contextType, null, "createAppContext",
-                new Class<?>[]{threadType, loadedType}, thread, loaded);
-            invoke(Instrumentation.class, instrumentation, "init", new Class<?>[]{threadType,
-                Context.class, Context.class, android.content.ComponentName.class,
-                Class.forName("android.app.IInstrumentationWatcher"), Class.forName("android.app.IUiAutomationConnection")},
-                thread, context, context, null, null, null);
-            installSettings(thread, context, apk);
-            try { ArtServices.packages.initializeLaunchers(); }
-            catch (java.io.IOException error) { throw new IllegalStateException("Cannot prepare installed application launchers", error); }
-            String name = apk.applicationInfo.className;
-            Thread.currentThread().setContextClassLoader(classLoader);
-            Application application = instrumentation.newApplication(classLoader,
-                name == null ? "android.app.Application" : name, context);
-            field(loadedType, "mApplication").set(loaded, application);
-            field(threadType, "mInitialApplication").set(thread, application);
-            ArtServices.initializeWebView(application,apk);
-            ((List<Application>) field(threadType, "mAllApplications").get(thread)).add(application);
-            invoke(contextType, context, "setOuterContext", new Class<?>[]{Context.class}, application);
-            List<ProviderInfo> providers = apk.localProviders();
-            if (!providers.isEmpty()) invoke(threadType, thread, "installContentProviders",
-                new Class<?>[]{Context.class, List.class}, application, providers);
-            ArtApplication running = new ArtApplication(apk, context, application, thread, loaded);
-            try { packageEvents = new ArtPackageEvents(ArtServices.packages, ArtServices.broadcasts, apk.applicationInfo.packageName); }
-            catch (java.io.IOException error) { throw new IllegalStateException("Cannot observe installed package changes", error); }
-            running.packageEvents = packageEvents;
-            ArtServices.activities.setApplication(running);
-            running.installRelaunchHandler();
-            packageEvents.start();
-            instrumentation.callApplicationOnCreate(application);
-            ArtServices.pendingIntents.attach();
-            return running;
-        } catch (ReflectiveOperationException | RuntimeException | Error failure) {
-            if (packageEvents != null) packageEvents.close();
-            ArtServices.activities.setApplication(null);
-            field(threadType, "sCurrentActivityThread").set(null, null);
-            field(threadType, "sMainThreadHandler").set(null, null);
-            throw failure;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    static Context imageCodeContext(Application application,android.content.pm.ApplicationInfo info,ClassLoader loader)
-            throws ReflectiveOperationException {
-        Class<?> threadType=Class.forName("android.app.ActivityThread"), loadedType=Class.forName("android.app.LoadedApk");
-        Class<?> compatibility=Class.forName("android.content.res.CompatibilityInfo");
-        Object thread=field(threadType,"sCurrentActivityThread").get(null);
-        if(thread==null) throw new IllegalStateException("Image code context requires the application thread");
-        Object loaded=construct(loadedType,new Class<?>[]{threadType,android.content.pm.ApplicationInfo.class,
-            compatibility,ClassLoader.class,boolean.class,boolean.class,boolean.class},thread,info,
-            field(compatibility,"DEFAULT_COMPATIBILITY_INFO").get(null),loader,false,true,false);
-        field(loadedType,"mClassLoader").set(loaded,loader);
-        field(loadedType,"mDefaultClassLoader").set(loaded,loader);
-        ((Map<String,WeakReference<Object>>)field(threadType,"mPackages").get(thread))
-            .put(info.packageName,new WeakReference<>(loaded));
-        return (Context)Context.class.getMethod("createApplicationContext",android.content.pm.ApplicationInfo.class,int.class)
-            .invoke(application,info,Context.CONTEXT_INCLUDE_CODE|Context.CONTEXT_IGNORE_SECURITY);
-    }
-
-    private static void installSettings(Object thread, Context context, ArtPackage apk) throws ReflectiveOperationException {
-        installHostProvider(thread,context,apk,"settings",new ArtSettingsProvider(),true);
-        installHostProvider(thread,context,apk,ArtDocuments.AUTHORITY,new ArtDocumentProvider(),false);
-        installHostProvider(thread,context,apk,ArtDocumentTrees.AUTHORITY,new ArtTreeProvider(),true);
-    }
-    private static void installHostProvider(Object thread, Context context, ArtPackage apk, String authority,
-            android.content.ContentProvider provider, boolean exported) throws ReflectiveOperationException {
-        for (android.content.pm.ProviderInfo candidate : apk.providers) {
-            for (String name : candidate.authority.split(";")) {
-                if (name.equals(authority)) throw new IllegalArgumentException("APK declares a reserved host authority: " + authority);
-            }
-        }
-        android.content.pm.ProviderInfo info = hostProviderInfo(apk,authority);
-        if(info==null) throw new IllegalArgumentException("Unknown host provider");
-        provider.attachInfo(context, info);
-        Class<?> holderType = Class.forName("android.app.ContentProviderHolder");
-        Object holder = construct(holderType, new Class<?>[]{android.content.pm.ProviderInfo.class}, info);
-        field(holderType, "provider").set(holder, invoke(android.content.ContentProvider.class,
-            provider, "getIContentProvider", new Class<?>[0]));
-        field(holderType, "noReleaseNeeded").setBoolean(holder, true);
-        invoke(thread.getClass(), thread, "installProvider", new Class<?>[]{Context.class, holderType,
-            android.content.pm.ProviderInfo.class, boolean.class, boolean.class, boolean.class},
-            context, holder, info, false, true, true);
-    }
-    static android.content.pm.ProviderInfo hostProviderInfo(ArtPackage apk,String authority) {
-        Class<?> type=ArtDocumentTrees.AUTHORITY.equals(authority)?ArtTreeProvider.class
-            : ArtDocuments.AUTHORITY.equals(authority)?ArtDocumentProvider.class
-            : "settings".equals(authority)?ArtSettingsProvider.class:null;
-        if(type==null) return null;
-        android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
-        info.name = type.getName();
-        info.packageName = "com.trebledot.stone.runtime";
-        info.authority = authority;
-        info.enabled = true;
-        info.exported = type!=ArtDocumentProvider.class;
-        if(type==ArtTreeProvider.class) {
-            info.grantUriPermissions=true;
-            info.readPermission=info.writePermission="android.permission.MANAGE_DOCUMENTS";
-        }
-        info.applicationInfo = new android.content.pm.ApplicationInfo(apk.applicationInfo);
-        info.applicationInfo.packageName = info.packageName;
-        return info;
     }
 
     private static Field field(Class<?> type, String name) throws ReflectiveOperationException {

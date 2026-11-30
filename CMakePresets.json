@@ -2,23 +2,19 @@
     "version": 3,
     "configurePresets": [
         {
-            "name": "x64",
-            "generator": "Visual Studio 18 2026",
-            "architecture": "x64",
-            "binaryDir": "${sourceDir}/build/${presetName}",
+            "name": "macos-arm64",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/macos-arm64/native",
             "cacheVariables": {
-                "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-                "VCPKG_TARGET_TRIPLET": "x64-windows-static",
-                "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_OSX_ARCHITECTURES": "arm64"
             }
-        },
+        }
+    ],
+    "buildPresets": [
         {
-            "name": "ARM64",
-            "inherits": "x64",
-            "architecture": "ARM64",
-            "cacheVariables": {
-                "VCPKG_TARGET_TRIPLET": "arm64-windows-static"
-            }
+            "name": "macos-arm64",
+            "configurePreset": "macos-arm64"
         }
     ]
 }

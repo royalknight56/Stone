@@ -16,13 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
-/** APK-local media session state. Audio output and Windows media integration are separate. */
+/** Media-session state scoped to the current APK. */
 final class ArtMediaSessions {
     private final ArtPackage apk;
     private final int user;
     private final BooleanSupplier hasAudioOutput;
     private final List<Session> sessions = new ArrayList<>();
-    ArtMediaSessions(ArtPackage apk, int user) { this(apk, user, ArtAudio::available); }
     ArtMediaSessions(ArtPackage apk, int user, BooleanSupplier hasAudioOutput) {
         this.apk = apk;
         this.user = user;
