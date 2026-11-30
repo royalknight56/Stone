@@ -8,7 +8,7 @@ private func text(_ chinese: String, _ english: String) -> String {
 }
 
 @main
-private struct StoneAppLibrary {
+private struct StoneApp {
     @MainActor
     static func main() {
         let arguments = CommandLine.arguments
@@ -116,7 +116,7 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
     }
 
     private func installWindow() {
-        window.title = text("Stone 应用库", "Stone App Library")
+        window.title = "Stone"
         window.contentMinSize = NSSize(width: 480, height: 310)
         window.isReleasedWhenClosed = false
         let content = NSView()

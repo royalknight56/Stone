@@ -12,7 +12,7 @@ body:
       label: Steps and actual behavior
       description: Include the smallest steps, the launch or build command, and how often the problem occurs.
       placeholder: |
-        1. Open the App Library or run the command.
+        1. Open Stone or run the command.
         2. Import or launch the APK.
         3. Describe what appears or fails.
     validations:

@@ -31,10 +31,9 @@ The smoke test prints `Stone ART DEX smoke result: 42` after a managed thread wr
 
 ## ELF and heap probes
 
-The `StoneMacArtProbe` target tests earlier stages. It extracts the stock ARM64 `libart.so` from Android SDK image `system-images;android-34;default;arm64-v8a` revision 2, verifies its hash, maps its ELF segments, and calls `JNI_GetCreatedJavaVMs`. It also tries to reserve a page below 4 GiB.
+After [configuring the source build](build.md#build-stone-and-the-android-bootstrap), build `StoneMacArtProbe` explicitly to test the ELF loader and address space. The probe extracts the stock ARM64 `libart.so` from Android SDK image `system-images;android-34;default;arm64-v8a` revision 2, verifies its hash, maps its ELF segments, and calls `JNI_GetCreatedJavaVMs`. It also tries to reserve a page below 4 GiB.
 
 ```sh
-cmake --preset macos-arm64
 cmake --build --preset macos-arm64 --target StoneMacArtProbe
 bin/macos-arm64/Debug/StoneMacArtProbe \
   "$sdk/system-images/android-34/default/arm64-v8a/system.img"

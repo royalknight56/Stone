@@ -2,10 +2,10 @@ cmake_minimum_required(VERSION 3.25)
 if(POLICY CMP0157)
     cmake_policy(SET CMP0157 NEW)
 endif()
-project(StoneMacAppLibrary LANGUAGES Swift)
+project(StoneApp LANGUAGES Swift)
 
 if(NOT APPLE)
-    message(FATAL_ERROR "StoneMacAppLibrary requires macOS.")
+    message(FATAL_ERROR "Stone requires macOS.")
 endif()
 
 get_filename_component(stone_root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
@@ -40,8 +40,7 @@ set(image "${STONE_APP_LIBRARY_IMAGE}")
 set(art "${STONE_APP_LIBRARY_ART}")
 set(guest "${STONE_APP_LIBRARY_BIN_DIR}/test/apk-window/stone-apk-guest")
 set(bootstrapDex "${STONE_APP_LIBRARY_BIN_DIR}/test/apk-window/bootstrap.dex")
-set(window "${STONE_APP_LIBRARY_BIN_DIR}/StoneMacApkWindow.app/Contents/MacOS/StoneMacApkWindow")
-set(runtime_keys python runner aapt2 loader image art guest bootstrapDex window)
+set(runtime_keys python runner aapt2 loader image art guest bootstrapDex)
 if(STONE_APP_LIBRARY_ANGLE_DIR)
     set(angleDir "${STONE_APP_LIBRARY_ANGLE_DIR}")
     set(guestGles "${STONE_APP_LIBRARY_BIN_DIR}/graphics/libGLES_aim.so")
@@ -69,19 +68,26 @@ string(JSON runtime SET "${runtime}" imagePackages "${image_packages}")
 set(runtime_config "${CMAKE_CURRENT_BINARY_DIR}/StoneRuntime.json")
 file(GENERATE OUTPUT "${runtime_config}" CONTENT "${runtime}\n")
 
-add_executable(StoneMacAppLibrary MACOSX_BUNDLE
-    AppLibrary.swift AppLibraryStore.swift AppLibraryRuntime.swift)
-target_compile_options(StoneMacAppLibrary PRIVATE -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/ModuleCache")
-target_link_libraries(StoneMacAppLibrary PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
 set(output_dir "${stone_root}/bin/macos-arm64/$<CONFIG>")
-set(bundle_resources "${output_dir}/StoneMacAppLibrary.app/Contents/Resources")
-set_target_properties(StoneMacAppLibrary PROPERTIES
+set(bundle_dir "${output_dir}/Stone.app")
+set(bundle_resources "${bundle_dir}/Contents/Resources")
+
+add_subdirectory(../apk-window "${CMAKE_CURRENT_BINARY_DIR}/apk-window")
+set_target_properties(StoneMacApkWindow PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${bundle_dir}/Contents/Helpers")
+
+add_executable(Stone MACOSX_BUNDLE
+    AppLibrary.swift AppLibraryStore.swift AppLibraryRuntime.swift)
+add_dependencies(Stone StoneMacApkWindow)
+target_compile_options(Stone PRIVATE -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/ModuleCache")
+target_link_libraries(Stone PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
+set_target_properties(Stone PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.trebledot.stone.applibrary"
-    MACOSX_BUNDLE_BUNDLE_NAME "Stone App Library"
+    MACOSX_BUNDLE_BUNDLE_NAME "Stone"
     LINK_DEPENDS "${runtime_config}"
     Swift_COMPILATION_MODE singlefile
     RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
-add_custom_command(TARGET StoneMacAppLibrary POST_BUILD
+add_custom_command(TARGET Stone POST_BUILD
     BYPRODUCTS "${bundle_resources}/StoneRuntime.json"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${bundle_resources}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${runtime_config}" "${bundle_resources}/StoneRuntime.json"

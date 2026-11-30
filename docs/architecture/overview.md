@@ -1,10 +1,10 @@
 # Stone architecture
 
-The App Library and CLI use the same runner on Apple silicon. The App Library stores APK copies and metadata and passes the selected APK, profile root, and runtime paths to the runner. CLI users supply the same runtime paths as arguments.
+`Stone.app` and the CLI use the same runner on Apple silicon. The app opens to the APK library, which stores APK copies and metadata and passes the selected APK, profile root, and runtime paths to the runner. CLI users supply the runtime paths as arguments and point to the window helper bundled in `Stone.app`.
 
 | Component | Responsibility |
 | --- | --- |
-| [App Library](../../src/macos/app-library/) | AppKit library UI, APK metadata and storage, and launch status |
+| [Stone app](../../src/macos/app-library/) | AppKit library UI, APK metadata and storage, and launch status |
 | [Session runner](../../tools/macos/run_apk.py) | Private guest filesystem, Android image mounts, Binder and resolver startup, and guest and window lifetime |
 | [Android guest bootstrap](../../src/macos/apk-window/) | ART startup, APK class loading, Android application components, and software-rendered Android frames |
 | [AppKit window](../../src/macos/apk-window/Window.swift) | Presents Android frames and sends mouse, text, and clipboard events to the guest |

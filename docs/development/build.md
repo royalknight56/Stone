@@ -44,21 +44,22 @@ python3 tools/macos/build_art.py build --art "$mac_build/art-source" \
 
 Use fresh directories for initial source export and extraction. Keep matching image and ART artifacts together for later launches.
 
-## Build the window, bootstrap, and App Library
+## Build Stone and the Android bootstrap
 
-The bootstrap build writes `stone-apk-guest`, `bootstrap.dex`, and the signed `click-counter.apk` fixture to `$apk_test`. The CMake preset builds the native ART probe and APK window. The App Library option adds the library target and configures its Android metadata tool.
+The bootstrap build writes `stone-apk-guest`, `bootstrap.dex`, and the signed `click-counter.apk` fixture to `$apk_test`. The CMake preset builds the `Stone` target and embeds the APK window helper in `Stone.app`. The `aapt2` input lets the library read APK metadata.
 
 ```sh
 python3 tools/macos/build_apk_window.py --android-clang "$ndk_bin/clang" \
   --android-jar "$android_jar" --build-tools "$build_tools" --jdk "$jdk" \
   --output "$apk_test"
-cmake --preset macos-arm64 -DSTONE_BUILD_APP_LIBRARY=ON \
-  -DSTONE_APP_LIBRARY_AAPT2="$build_tools/aapt2"
+cmake --preset macos-arm64 -DSTONE_APP_LIBRARY_AAPT2="$build_tools/aapt2"
 cmake --build --preset macos-arm64
-open "$mac_bin/StoneMacAppLibrary.app"
+open "$mac_bin/Stone.app"
 ```
 
-CMake stores intermediates under `build/macos-arm64/native`. The App Library references the prepared files by their configured paths, so keep the checkout and build outputs in place. Set `STONE_APP_LIBRARY_RUNTIME_DIR` and `STONE_APP_LIBRARY_BIN_DIR` to use different runtime input directories, or set `STONE_APP_LIBRARY_IMAGE` and `STONE_APP_LIBRARY_ART` individually. Set `STONE_APP_LIBRARY_PYTHON` to select a specific Python executable.
+If `aapt2` is on `PATH`, `cmake --preset macos-arm64` finds it automatically.
+
+CMake stores intermediates under `build/macos-arm64/native`. Stone opens to the APK library and references the prepared runtime files by their configured paths. Keep the checkout and build outputs in place. Set `STONE_APP_LIBRARY_RUNTIME_DIR` and `STONE_APP_LIBRARY_BIN_DIR` to use different runtime input directories, or set `STONE_APP_LIBRARY_IMAGE` and `STONE_APP_LIBRARY_ART` individually. Set `STONE_APP_LIBRARY_PYTHON` to select a specific Python executable.
 
 See [using Stone](../usage.md) to import the fixture in the library or start it from Terminal.
 
@@ -73,10 +74,10 @@ python3 tools/macos/build_gles_driver.py --android-clang "$ndk_bin/aarch64-linux
   --image "$mac_build/android16-art" --build "$mac_build/gles" --output "$gles"
 ```
 
-Configure the App Library to use the WebView provider and its static shared library from the documented Play Store image.
+Configure Stone to use the WebView provider and its static shared library from the documented Play Store image.
 
 ```sh
-cmake --preset macos-arm64 -DSTONE_BUILD_APP_LIBRARY=ON \
+cmake --preset macos-arm64 \
   -DSTONE_APP_LIBRARY_AAPT2="$build_tools/aapt2" \
   -DSTONE_APP_LIBRARY_ANGLE_DIR="$angle_dir" \
   -DSTONE_APP_LIBRARY_WEBVIEW_PROVIDER=product/app/WebViewGoogle/WebViewGoogle.apk.gz \

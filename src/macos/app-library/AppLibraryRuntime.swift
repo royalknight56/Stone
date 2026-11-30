@@ -40,6 +40,12 @@ struct AppLibraryRuntime: Decodable, Sendable {
             throw RuntimeError.unavailable(runner)
         }
 
+        let helper = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/StoneMacApkWindow.app", isDirectory: true)
+        guard let window = Bundle(url: helper)?.executableURL, files.isExecutableFile(atPath: window.path) else {
+            throw RuntimeError.unavailable(helper)
+        }
+
         // The Python runner owns a separate TemporaryDirectory per launch and reaps its guests.
         let scratch = store.root.appendingPathComponent("Sessions", isDirectory: true)
         let log = logURL(for: app, store: store)
@@ -57,7 +63,7 @@ struct AppLibraryRuntime: Decodable, Sendable {
             "--art", configuration.art.url.path,
             "--guest", configuration.guest.url.path,
             "--bootstrap-dex", configuration.bootstrapDex.url.path,
-            "--window", configuration.window.url.path,
+            "--window", window.path,
             "--apk", store.apkURL(for: app).path,
             "--app-data", store.appData.path,
             "--scratch", scratch.path,
@@ -111,7 +117,6 @@ struct AppLibraryRuntime: Decodable, Sendable {
         let art: AbsolutePath
         let guest: AbsolutePath
         let bootstrapDex: AbsolutePath
-        let window: AbsolutePath
         let guestGles: AbsolutePath?
         let guestGrallocMapper: AbsolutePath?
         let angleDir: AbsolutePath?

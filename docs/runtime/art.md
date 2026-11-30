@@ -20,7 +20,7 @@ The class loader receives Java shared libraries declared by the APK and found in
 
 ## macOS App Library
 
-The App Library keeps imported APKs, profiles, and launch logs and opens each APK with the same runtime as the terminal runner. See the [App Library instructions](../usage.md#app-library) for import, launch, and isolated testing.
+`Stone.app` opens to the APK library. The library keeps imported APKs, profiles, and launch logs and uses the same runtime as the terminal runner. See the [App Library instructions](../usage.md#app-library) for import, launch, and isolated testing.
 
 ## Graphics and WebView
 
