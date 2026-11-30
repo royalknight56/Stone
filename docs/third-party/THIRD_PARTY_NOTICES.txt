@@ -83,6 +83,25 @@ Windows packaging tools and redistributables
   terms: https://visualstudio.microsoft.com/license-terms/.
   Windows JDKs and Android images are not added by packaging.
 
+AIM ART patches
+  Purpose: base-relative 32-bit ART heap references for the macOS port.
+  License: Apache License 2.0, with the original AOSP notices retained.
+  Notices: oss/aim-art/LICENSE and oss/aim-art/NOTICE.
+  Revisions and upstream: oss/aim-art/README.stone.md.
+
+AIM Darwin loader, Binder daemon, image extractor, GLES bridge and Gralloc5 mapper
+  Purpose: prepare Android images, run Android arm64 ELF, provide Binder IPC,
+  forward Android EGL/GLES calls to an external macOS ANGLE build, and map
+  shared buffers supplied by the Gralloc5 allocator.
+  License: Apache License 2.0, with licenses and notices for the Khronos,
+  ANGLE, and MoltenVK material identified separately.
+  Notices: oss/aim-darwin/LICENSE, oss/aim-darwin/NOTICE, and
+  oss/aim-darwin/THIRD_PARTY_NOTICES.md.
+  Revisions and upstream: oss/aim-darwin/README.stone.md.
+  Stone adapts Darwin fork and exec descriptor handling, Linux guest x18
+  translation, native Binder service lookup, isolated service rendezvous and
+  socket metadata, and Gralloc5 buffer allocation for the macOS APK launcher.
+
 System-image components
   ART, the AOSP Java framework, system fonts, Conscrypt, Android native
   libraries and their dependencies are read from the user-selected Android

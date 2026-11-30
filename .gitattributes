@@ -1,3 +1,7 @@
 # Preserve the pinned upstream release bytes and its original whitespace.
 oss/miniz/miniz* -text whitespace=-blank-at-eol,cr-at-eol
 oss/miniz/LICENSE -text whitespace=cr-at-eol
+
+# Preserve unified-diff context and the pinned generated GLES table.
+oss/aim-art/*.patch -text whitespace=-blank-at-eol,-blank-at-eof
+oss/aim-darwin/hal/gles/src/thunks.rs -text whitespace=-blank-at-eof

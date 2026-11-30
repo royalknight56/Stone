@@ -1,0 +1,40 @@
+[workspace]
+members = [
+    "crates/aim-android-xml",
+    "crates/aim-ashmem",
+    "crates/aim-binder-driver",
+    "crates/aim-binder-host",
+    "crates/aim-host-audio",
+    "crates/aim-host-bluetooth",
+    "crates/aim-host-camera",
+    "crates/aim-host-display",
+    "crates/aim-host-gpu",
+    "crates/aim-host-health",
+    "crates/aim-host-location",
+    "crates/aim-host-memory",
+    "crates/aim-host-sensors",
+    "crates/aim-host-vulkan",
+    "crates/aim-hostcall",
+    "crates/aim-linux-abi",
+    "crates/aim-process",
+    "crates/aim-storage",
+    "crates/aim-sync-file",
+    "crates/aim-uplink",
+    "hal/graphics/mapper",
+    "tools/android-image-extract",
+]
+resolver = "2"
+
+[workspace.package]
+license = "Apache-2.0"
+
+[workspace.dependencies]
+aim-hostcall = { path = "crates/aim-hostcall" }
+aim-process = { path = "crates/aim-process" }
+aim-storage = { path = "crates/aim-storage" }
+aim-sync-file = { path = "crates/aim-sync-file" }
+async-trait = "0.1"
+libc = "0.2"
+log = "0.4"
+sha2 = "0.10"
+static_assertions = "1"
