@@ -1,6 +1,8 @@
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -54,6 +56,7 @@ inline int64_t I64(View bytes, size_t at)
     return Little<int64_t>(bytes, at);
 }
 
+#ifdef _WIN32
 class Handle {
 public:
     HANDLE value;
@@ -71,6 +74,7 @@ public:
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
 };
+#endif
 
 class Image {
 public:

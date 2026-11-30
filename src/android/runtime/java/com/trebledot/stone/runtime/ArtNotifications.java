@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Per-application notification state and asynchronous Windows Toast delivery. */
+/** Per-application notification state with optional Windows Toast delivery. */
 final class ArtNotifications {
     private static native boolean initializeNative(String packageName) throws IOException;
     private static native boolean allowedNative() throws IOException;
@@ -36,6 +36,7 @@ final class ArtNotifications {
     private static native long[] pollNative();
     private final ArtPackage apk;
     private final int user;
+    private final boolean hostDelivery;
     final ArtToasts toasts = new ArtToasts();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, NotificationChannel> channels = new HashMap<>();
@@ -72,16 +73,25 @@ final class ArtNotifications {
         }
     }
     ArtNotifications(ArtPackage apk, int user) {
+        this(apk, user, true);
+    }
+    static ArtNotifications localOnly(ArtPackage apk, int user) {
+        return new ArtNotifications(apk, user, false);
+    }
+    private ArtNotifications(ArtPackage apk, int user, boolean hostDelivery) {
         this.apk = apk; this.user = user;
+        this.hostDelivery = hostDelivery;
         applicationName = apk.applicationInfo.packageName;
         try { loadChannels(); } catch (Exception error) { Log.w("StoneNotifications", "Cannot read notification channels", error); }
-        worker.execute(() -> { try { publishIdentity(); } catch (Exception error) { report(error); } });
-        worker.scheduleWithFixedDelay(this::poll, 0, 250, TimeUnit.MILLISECONDS);
+        if (hostDelivery) {
+            worker.execute(() -> { try { publishIdentity(); } catch (Exception error) { report(error); } });
+            worker.scheduleWithFixedDelay(this::poll, 0, 250, TimeUnit.MILLISECONDS);
+        }
     }
     // New image frameworks implement areNotificationsEnabled through this permission query.
     boolean granted() { return enabled; }
     boolean consented() { return consent; }
-    boolean requestable() { return ArtPermissions.requestable(apk, ArtPermissions.NOTIFICATIONS); }
+    boolean requestable() { return hostDelivery && ArtPermissions.requestable(apk, ArtPermissions.NOTIFICATIONS); }
     private NotificationChannel channel(Notification notification) {
         if (notification == null) throw new IllegalArgumentException("Missing notification");
         NotificationChannel channel = channels.get(notification.getChannelId());
@@ -136,6 +146,7 @@ final class ArtNotifications {
         }
     }
     void allow(Runnable completed) {
+        if (!hostDelivery) throw new UnsupportedOperationException("Host notification delivery is unavailable");
         worker.execute(() -> {
             try {
                 if (!requestable()) throw new SecurityException("Notification permission was not declared");
@@ -233,7 +244,8 @@ final class ArtNotifications {
                 boolean protectedNotice = false;
                 for (Posted posted : active.values()) if (foreground(posted)) { protectedNotice = true; break; }
                 if (!protectedNotice) {
-                    active.clear(); worker.execute(() -> { try { removeAllNative(); } catch (Exception error) { report(error); } });
+                    active.clear();
+                    if (hostDelivery) worker.execute(() -> { try { removeAllNative(); } catch (Exception error) { report(error); } });
                 } else for (Posted posted : new ArrayList<>(active.values())) if (!foreground(posted)) cancel(posted.key);
                 return null;
             case "getAppActiveNotifications": {
@@ -251,7 +263,7 @@ final class ArtNotifications {
     }
     private synchronized void cancel(String key) {
         active.remove(key);
-        worker.execute(() -> { try { removeNative(key); } catch (Exception error) { report(error); } });
+        if (hostDelivery) worker.execute(() -> { try { removeNative(key); } catch (Exception error) { report(error); } });
     }
     private void publish(Posted posted) {
         publish(posted, false);

@@ -24,10 +24,17 @@ final class ArtWifi {
     private final Map<IBinder,String> multicast = new HashMap<>();
     private volatile long[] state;
     ArtWifi(ArtPackage apk, ArtBroadcasts broadcasts, boolean available) throws ReflectiveOperationException {
+        this(apk, broadcasts, available, null);
+    }
+    static ArtWifi withoutAdapter(ArtPackage apk, ArtBroadcasts broadcasts) throws ReflectiveOperationException {
+        return new ArtWifi(apk, broadcasts, false, new long[]{WifiManager.WIFI_STATE_DISABLED, 0, 0, 0, 0, 0, 0, 0, 0});
+    }
+    private ArtWifi(ArtPackage apk, ArtBroadcasts broadcasts, boolean available, long[] snapshot) throws ReflectiveOperationException {
         this.apk = apk;
         this.available = available;
-        state = read();
+        state = snapshot == null ? read() : snapshot;
         publish(broadcasts,state,state);
+        if (snapshot != null) return;
         Executors.newSingleThreadScheduledExecutor(action -> {
             Thread thread = new Thread(action,"Stone Wi-Fi state"); thread.setDaemon(true); return thread;
         }).scheduleWithFixedDelay(() -> {

@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /** Service-owned job queue, with actual image JobService binding and callbacks in this ART. */
 final class ArtJobs {
@@ -40,7 +41,9 @@ final class ArtJobs {
         if (available()) removePackage(name);
     }
     private final ArtPackage apk;
-    private final boolean enabled = available();
+    private final boolean enabled;
+    private final Function<String[], String[]> transport;
+    private final boolean holdHostPower;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "Stone jobs"); thread.setDaemon(true); return thread;
@@ -52,7 +55,18 @@ final class ArtJobs {
     private boolean attached, warned;
     private boolean suspended;
     private volatile boolean shuttingDown;
-    ArtJobs(ArtPackage apk) { this.apk = apk; }
+    ArtJobs(ArtPackage apk) {
+        this(apk, ArtJobs::exchange, available(), true);
+    }
+    ArtJobs(ArtPackage apk, Function<String[], String[]> transport) {
+        this(apk, transport, true, false);
+    }
+    private ArtJobs(ArtPackage apk, Function<String[], String[]> transport, boolean enabled, boolean holdHostPower) {
+        this.apk = apk;
+        this.transport = transport;
+        this.enabled = enabled;
+        this.holdHostPower = holdHostPower;
+    }
     synchronized void attach(ArtApplication application) {
         context = application == null ? null : application.context;
         if (!enabled || attached || application == null || !ArtProcess.current(apk).equals(apk.applicationInfo.processName)) return;
@@ -60,7 +74,7 @@ final class ArtJobs {
     }
     private String[] request(String... fields) {
         String[] all = new String[fields.length + 1]; all[0] = apk.applicationInfo.packageName;
-        System.arraycopy(fields, 0, all, 1, fields.length); return exchange(all);
+        System.arraycopy(fields, 0, all, 1, fields.length); return transport.apply(all);
     }
     private static String namespace(Object value) {
         String name = value == null ? "" : (String) value;
@@ -197,11 +211,27 @@ final class ArtJobs {
                 if (completions.containsKey(command[1])) return;
                 if (runs.containsKey(command[1])) { request("accept", command[1]); return; }
                 try {
-                    Run run = new Run(command[1], command[2], decode(command[4]), command[5].equals("1"));
+                    JobInfo job;
+                    try {
+                        job = decode(command[4]);
+                        if (!holdHostPower) {
+                            // Application-owned snapshots cannot authorize a different component.
+                            validate(job);
+                            if (job.getId() != Integer.parseInt(command[3]))
+                                throw new IllegalArgumentException("Stored job ID does not match its lease");
+                        }
+                    } catch (RuntimeException invalid) {
+                        if (holdHostPower) throw invalid;
+                        request("discard", command[1]);
+                        Log.w("StoneJobs", "Discarded invalid application job", invalid);
+                        return;
+                    }
+                    Run run = new Run(command[1], command[2], job, command[5].equals("1"));
                     for (Run previous : runs.values()) if (previous.name.equals(run.name) && previous.job.getId() == run.job.getId()) {
                         completions.put(run.lease, true); return;
                     }
-                    ArtServices.power.holdJob(); run.power = true; runs.put(run.lease, run);
+                    if (holdHostPower) { ArtServices.power.holdJob(); run.power = true; }
+                    runs.put(run.lease, run);
                     main.post(() -> { if (shuttingDown) complete(run, true); else bind(run); });
                 } catch (RuntimeException error) {
                     completions.put(command[1], true); throw error;

@@ -19,11 +19,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Exposes the Windows host's default connection to the in-process Android framework. */
+/** Exposes the host's default connection to the in-process Android framework. */
 final class ArtConnectivity {
-    private static final int CONNECTED = 1;
-    private static final int INTERNET = 2;
+    static final int CONNECTED = 1;
+    static final int INTERNET = 2;
     private static final int UNMETERED = 4;
+    private static final int VALIDATED = 8;
     private static final int TYPE_NONE = -1;
     private static final int HOST_NETWORK_ID = 100;
 
@@ -49,12 +50,19 @@ final class ArtConnectivity {
     private int nextRequestId = 1;
 
     ArtConnectivity() throws ReflectiveOperationException {
+        this(() -> {
+            int state = queryHostNetworkState();
+            return (state & INTERNET) == 0 ? state : state | VALIDATED;
+        });
+    }
+
+    ArtConnectivity(java.util.function.IntSupplier networkState) throws ReflectiveOperationException {
         network = Network.class.getConstructor(int.class).newInstance(HOST_NETWORK_ID);
-        // Seed the snapshot before the application starts. Windows network queries
+        // Seed the snapshot before the application starts. Host network queries
         // during the Activity's lifetime belong to the monitor, outside the subscription lock.
-        hostNetworkState = queryHostNetworkState();
+        hostNetworkState = networkState.getAsInt();
         monitor.scheduleWithFixedDelay(() -> {
-            hostNetworkState = queryHostNetworkState();
+            hostNetworkState = networkState.getAsInt();
             publish();
         }, 1, 1, TimeUnit.SECONDS);
     }
@@ -96,6 +104,10 @@ final class ArtConnectivity {
         }
     }
 
+    NetworkInfo networkInfoForUid(Network requested, int uid) throws ReflectiveOperationException {
+        return uid == android.os.Process.myUid() && network.equals(requested) ? networkInfo(hostNetworkState) : null;
+    }
+
     private NetworkInfo networkInfo(int state) throws ReflectiveOperationException {
         if ((state & CONNECTED) == 0) return null;
         NetworkInfo info = new NetworkInfo(ConnectivityManager.TYPE_ETHERNET, 0, "ETHERNET", "");
@@ -106,11 +118,11 @@ final class ArtConnectivity {
 
     private NetworkCapabilities capabilities(int state) throws ReflectiveOperationException {
         if ((state & CONNECTED) == 0) return null;
-        // Android sees one virtual wired connection. Windows selects the physical route.
+        // Android sees one virtual wired connection. The host selects the physical route.
         NetworkCapabilities capabilities = new NetworkCapabilities();
         addTransport.invoke(capabilities, NetworkCapabilities.TRANSPORT_ETHERNET);
         setCapability.invoke(capabilities, NetworkCapabilities.NET_CAPABILITY_INTERNET, (state & INTERNET) != 0);
-        setCapability.invoke(capabilities, NetworkCapabilities.NET_CAPABILITY_VALIDATED, (state & INTERNET) != 0);
+        setCapability.invoke(capabilities, NetworkCapabilities.NET_CAPABILITY_VALIDATED, (state & VALIDATED) != 0);
         setCapability.invoke(capabilities, NetworkCapabilities.NET_CAPABILITY_NOT_METERED, (state & UNMETERED) != 0);
         setCapability.invoke(capabilities, NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED, true);
         // This host-owned wired network never belongs to Android's VCN service.
@@ -162,7 +174,7 @@ final class ArtConnectivity {
                 } catch (RemoteException disconnected) { return true; }
             });
         } catch (ReflectiveOperationException error) {
-            Log.e("StoneConnectivity", "Could not publish Windows network capabilities", error);
+            Log.e("StoneConnectivity", "Could not publish host network capabilities", error);
         }
     }
 

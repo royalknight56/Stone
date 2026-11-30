@@ -12,7 +12,7 @@ import java.util.zip.*;
 final class ArtNativeLibraries {
     private ArtNativeLibraries() {}
 
-    static void prepare(ApplicationInfo info) throws IOException {
+    static File prepare(ApplicationInfo info) throws IOException {
         String abi = ArtPackageCompatibility.imageAbi(Build.SUPPORTED_64_BIT_ABIS);
         String identity = digest(new File(info.sourceDir));
         File directory = new File(info.dataDir, "code_cache/stone-native/" + identity + "/" + abi);
@@ -49,6 +49,7 @@ final class ArtNativeLibraries {
             }
         }
         info.nativeLibraryDir = hasLibraries ? directory.getPath() : null;
+        return directory;
     }
 
     private static String digest(File file) throws IOException {

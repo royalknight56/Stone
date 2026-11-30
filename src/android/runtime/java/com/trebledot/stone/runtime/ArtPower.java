@@ -9,6 +9,7 @@ import android.os.WorkSource;
 import java.lang.reflect.Method;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /** Per-APK wake lock tokens; the user Service owns the Windows sleep inhibitor. */
 final class ArtPower {
@@ -16,16 +17,28 @@ final class ArtPower {
     private final Map<IBinder, IInterface> locks = new IdentityHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final boolean permission;
+    private final boolean canInhibitSleep, hasBatterySaver;
+    private final BooleanSupplier batterySaver;
     private int jobs;
     private volatile boolean changing, required;
     boolean hasRequests() { return changing || required; }
     private void request(boolean value) {
+        if (!canInhibitSleep) throw new UnsupportedOperationException("Host sleep inhibition is unavailable");
         changing = true;
         try { setRequired(value); required = value; }
         finally { changing = false; }
     }
     ArtPower(ArtPackage apk) {
+        this(apk, true, true, ArtPower::saver);
+    }
+    static ArtPower withoutSleepInhibitor(ArtPackage apk, int batterySaver) {
+        return new ArtPower(apk, false, batterySaver == 0 || batterySaver == 1, () -> batterySaver == 1);
+    }
+    private ArtPower(ArtPackage apk, boolean canInhibitSleep, boolean hasBatterySaver, BooleanSupplier batterySaver) {
         this.apk = apk;
+        this.canInhibitSleep = canInhibitSleep;
+        this.hasBatterySaver = hasBatterySaver;
+        this.batterySaver = batterySaver;
         permission = apk.packageInfo.requestedPermissions != null
             && java.util.Arrays.asList(apk.packageInfo.requestedPermissions).contains("android.permission.WAKE_LOCK");
     }
@@ -90,9 +103,9 @@ final class ArtPower {
                 IInterface callback = (IInterface) args[1]; locks.put(token, callback); notify(callback, true); return null;
             }
             case "isWakeLockLevelSupported":
-            case "isWakeLockLevelSupportedWithDisplayId": return (Integer) args[0] == PowerManager.PARTIAL_WAKE_LOCK;
-            case "isPowerSaveMode": return saver();
-            case "isBatterySaverSupported": return true;
+            case "isWakeLockLevelSupportedWithDisplayId": return canInhibitSleep && (Integer) args[0] == PowerManager.PARTIAL_WAKE_LOCK;
+            case "isPowerSaveMode": return batterySaver.getAsBoolean();
+            case "isBatterySaverSupported": return hasBatterySaver;
             // Stone does not apply Android Doze or individual BatterySaverPolicy restrictions.
             case "areAutoPowerSaveModesEnabled":
             case "isDeviceIdleMode":
@@ -102,7 +115,7 @@ final class ArtPower {
             case "isExemptFromLowPowerStandby": return true;
             case "getPowerSaveState": {
                 Class<?> builder = Class.forName("android.os.PowerSaveState$Builder"); Object state = builder.getConstructor().newInstance();
-                builder.getMethod("setGlobalBatterySaverEnabled", boolean.class).invoke(state, saver());
+                builder.getMethod("setGlobalBatterySaverEnabled", boolean.class).invoke(state, batterySaver.getAsBoolean());
                 builder.getMethod("setBrightnessFactor", float.class).invoke(state, 1.0f);
                 return builder.getMethod("build").invoke(state);
             }

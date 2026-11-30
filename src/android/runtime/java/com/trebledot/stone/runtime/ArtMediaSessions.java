@@ -14,13 +14,20 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /** APK-local media session state. Audio output and Windows media integration are separate. */
 final class ArtMediaSessions {
     private final ArtPackage apk;
     private final int user;
+    private final BooleanSupplier hasAudioOutput;
     private final List<Session> sessions = new ArrayList<>();
-    ArtMediaSessions(ArtPackage apk, int user) { this.apk=apk; this.user=user; }
+    ArtMediaSessions(ArtPackage apk, int user) { this(apk, user, ArtAudio::available); }
+    ArtMediaSessions(ArtPackage apk, int user, BooleanSupplier hasAudioOutput) {
+        this.apk = apk;
+        this.user = user;
+        this.hasAudioOutput = hasAudioOutput;
+    }
     static void initialize() throws ReflectiveOperationException {
         Class<?> initializer=Class.forName("android.media.MediaFrameworkPlatformInitializer");
         Class<?> manager=Class.forName("android.media.MediaServiceManager");
@@ -149,9 +156,11 @@ final class ArtMediaSessions {
                 case "getExtras": return copy(extras);
                 case "getQueueTitle": return queueTitle;
                 case "getQueue": return queue==null ? null : method.getReturnType().getConstructor(List.class).newInstance(queue);
-                case "getVolumeAttributes":
+                case "getVolumeAttributes": {
+                    int volume = hasAudioOutput.getAsBoolean() ? 15 : 0;
                     return method.getReturnType().getConstructor(int.class,int.class,int.class,int.class,AudioAttributes.class,String.class)
-                        .newInstance(1,0,ArtAudio.available()?15:0,ArtAudio.available()?15:0,attributes,null);
+                        .newInstance(1,0,volume,volume,attributes,null);
+                }
                 case "play": case "pause": case "stop": case "prepare": case "next": case "previous":
                 case "fastForward": case "rewind": case "seekTo": case "setPlaybackSpeed":
                 case "playFromMediaId": case "playFromSearch": case "playFromUri": case "prepareFromMediaId":

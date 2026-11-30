@@ -57,20 +57,7 @@ final class ArtServices {
         cache.put("location", service("android.location.ILocationManager", ArtLocation::call));
         webView = new ArtWebView();
         cache.put("webviewupdate", service("android.webkit.IWebViewUpdateService", webView::call));
-        cache.put("appwidget", service("com.android.internal.appwidget.IAppWidgetService", (instance, method, arguments) -> {
-            // Stone has no Android widget host or bound widget instances.
-            switch (method.getName()) {
-                case "getMaxBitmapMemory": return 0;
-                case "notifyProviderInheritance": return null;
-                case "getAppWidgetIds": return new int[0];
-                case "getInstalledProvidersForProfile":
-                    return method.getReturnType().getConstructor(List.class).newInstance(Collections.emptyList());
-                case "isBoundWidgetPackage":
-                case "isRequestPinAppWidgetSupported":
-                case "requestPinAppWidget": return false;
-                default: throw new UnsupportedOperationException("ART app widget service: " + method.getName());
-            }
-        }));
+        cache.put("appwidget", appWidgetService());
         ArtAudio audio=new ArtAudio();
         cache.put("audio",service("android.media.IAudioService",audio::call));
         boolean hasWifi = ArtWifi.available();
@@ -575,7 +562,7 @@ final class ArtServices {
         return type.cast(info);
     }
 
-    private static Intent resolvedIntent(Intent intent, String type) {
+    static Intent resolvedIntent(Intent intent, String type) {
         return intent == null || type == null || type.equals(intent.getType()) ? intent : new Intent(intent).setDataAndType(intent.getData(),type);
     }
 
@@ -625,6 +612,23 @@ final class ArtServices {
         info.importance=Math.min(activities.importance(),serviceHost.importance());
         info.lastTrimLevel=0; info.lru=0; info.importanceReasonCode=0;
         info.importanceReasonPid=0; info.importanceReasonComponent=null;
+    }
+
+    static Binder appWidgetService() throws ReflectiveOperationException {
+        return service("com.android.internal.appwidget.IAppWidgetService", (instance, method, arguments) -> {
+            // Stone has no Android widget host or bound widget instances.
+            switch (method.getName()) {
+                case "getMaxBitmapMemory": return 0;
+                case "notifyProviderInheritance": return null;
+                case "getAppWidgetIds": return new int[0];
+                case "getInstalledProvidersForProfile":
+                    return method.getReturnType().getConstructor(List.class).newInstance(Collections.emptyList());
+                case "isBoundWidgetPackage":
+                case "isRequestPinAppWidgetSupported":
+                case "requestPinAppWidget": return false;
+                default: throw new UnsupportedOperationException("ART app widget service: " + method.getName());
+            }
+        });
     }
 
     static Binder service(String descriptor, InvocationHandler handler) throws ReflectiveOperationException {

@@ -8,6 +8,7 @@ import android.view.inputmethod.InputConnection;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** Local editor client registry; no Android IME engine is exposed. */
 final class ArtInputMethod {
@@ -15,26 +16,45 @@ final class ArtInputMethod {
     private final int user;
     ArtInputMethod(int user) { this.user=user; }
 
-    /** One contiguous Win32 text burst; each character retains its edit callback. */
+    /** One contiguous host edit burst; each operation retains its editor callback. */
     static final class TextSession implements AutoCloseable {
         private View editor;
         private InputConnection connection;
+        private EditorInfo editorInfo;
 
         boolean commitText(View target, CharSequence text) {
+            return edit(target, connection -> connection.commitText(text, 1));
+        }
+
+        boolean edit(View target, Predicate<InputConnection> operation) {
             if (target != editor || connection == null) {
                 close();
                 editor = target;
-                if (target != null) connection = target.onCreateInputConnection(new EditorInfo());
+                if (target != null) {
+                    editorInfo = new EditorInfo();
+                    connection = target.onCreateInputConnection(editorInfo);
+                }
             }
             if (connection == null) return false;
-            boolean accepted = connection.commitText(text, 1);
+            boolean accepted = operation.test(connection);
             if (!accepted) close();
             return accepted;
+        }
+
+        boolean enter(View target) {
+            return edit(target, input -> {
+                int action = editorInfo.imeOptions & EditorInfo.IME_MASK_ACTION;
+                if ((editorInfo.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0
+                        && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED)
+                    return input.performEditorAction(action);
+                return input.commitText("\n", 1);
+            });
         }
 
         @Override public void close() {
             InputConnection previous = connection;
             connection = null; editor = null;
+            editorInfo = null;
             if (previous != null) previous.closeConnection();
         }
     }

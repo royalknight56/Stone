@@ -20,6 +20,8 @@ Stone is an Android compatibility layer for Windows that runs APKs in its own Wi
 
 The project is still in development, with Windows x64 as the primary runtime platform. Compatibility depends on the system image, ABI, and APIs used by each application.
 
+An experimental [native ART APK window for Apple silicon](docs/runtime/art.md#opening-an-apk-window-on-apple-silicon) is available as a macOS source build.
+
 ## Features
 
 The table below links to the documentation for each feature. Refer to those documents for specific support and limitations.

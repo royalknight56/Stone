@@ -1,7 +1,8 @@
 #include "Image.h"
+#ifdef _WIN32
 #include "../host/WindowsPath.h"
 #include <climits>
-#include <fstream>
+#endif
 #include <optional>
 #include <sstream>
 
@@ -18,6 +19,14 @@ std::string Utf8(const fs::path& path)
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
 
+std::string Text(View bytes)
+{
+    std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    Path(text);
+    return text;
+}
+
+#ifdef _WIN32
 fs::path Path(std::string_view text)
 {
     Require(text.size() <= INT_MAX, "Image path is too long");
@@ -31,13 +40,6 @@ fs::path Path(std::string_view text)
                                 result.data(), size) == size,
             "Invalid image UTF-8");
     return result;
-}
-
-std::string Text(View bytes)
-{
-    std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    Path(text);
-    return text;
 }
 
 bool SafeName(std::string_view name)
@@ -56,6 +58,7 @@ bool SafeName(std::string_view name)
            !(wide.size() == 4 && (wide.starts_with(L"COM") || wide.starts_with(L"LPT")) &&
              ((wide[3] >= L'1' && wide[3] <= L'9') || wide[3] == L'¹' || wide[3] == L'²' || wide[3] == L'³'));
 }
+#endif
 
 void Image::Range(int64_t offset, int64_t length) const
 {
@@ -85,6 +88,7 @@ Image Image::Slice(int64_t offset, int64_t length) const
             length};
 }
 
+#ifdef _WIN32
 Image OpenFile(const fs::path& path)
 {
     struct Mapping {
@@ -118,6 +122,7 @@ Image OpenFile(const fs::path& path)
             },
             size.QuadPart};
 }
+#endif
 
 namespace {
 struct Extent {
@@ -294,7 +299,8 @@ Image Unsparse(const Image& image)
 std::optional<Image> OpenImagePartition(Image image, std::string_view name)
 {
     Require(name == "system" || name == "product" || name == "system_ext", "Unsupported image partition name");
-    const auto requested = Path(name).wstring(), slotted = requested + L"_a";
+    const std::u16string requested(name.begin(), name.end());
+    const auto slotted = requested + u"_a";
     if (U32(image.Read(0, 4), 0) == 0xed26ff3a)
         image = Unsparse(image);
     if (image.size >= 1024) {
@@ -309,10 +315,11 @@ std::optional<Image> OpenImagePartition(Image image, std::string_view name)
                 auto row = image.Read(table + int64_t(i) * stride, 128);
                 if (!I64(row, 0) && !I64(row, 8))
                     continue;
-                std::wstring label(36, 0);
+                std::u16string label(36, 0);
                 std::memcpy(label.data(), row.data() + 56, 72);
-                label.resize(label.find(L'\0') == std::wstring::npos ? 36 : label.find(L'\0'));
-                if (label != requested && label != L"super" && label != slotted)
+                if (const auto end = label.find(u'\0'); end != label.npos)
+                    label.resize(end);
+                if (label != requested && label != u"super" && label != slotted)
                     continue;
                 int64_t first = Sectors(I64(row, 32)), last = Sectors(I64(row, 40));
                 Require(last >= first, "Invalid GPT partition bounds");
@@ -323,7 +330,7 @@ std::optional<Image> OpenImagePartition(Image image, std::string_view name)
                         return part;
                     return Logical(part, name);
                 }
-                if (label == L"super")
+                if (label == u"super")
                     super = part;
                 else
                     slot = part;

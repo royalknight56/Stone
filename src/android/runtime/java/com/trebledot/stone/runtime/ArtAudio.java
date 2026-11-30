@@ -7,10 +7,16 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.function.BooleanSupplier;
 
-/** Client-local player bookkeeping and focus for Windows PCM streams. */
+/** Client-local audio player bookkeeping and focus. */
 final class ArtAudio {
     static native boolean available();
+    private final BooleanSupplier hasOutput;
+
+    ArtAudio() { this(ArtAudio::available); }
+    ArtAudio(BooleanSupplier hasOutput) { this.hasOutput = hasOutput; }
+
     static int legacyStream(android.media.AudioAttributes attributes) throws ReflectiveOperationException {
         java.util.Objects.requireNonNull(attributes, "AudioAttributes");
         Method allFlags=android.media.AudioAttributes.class.getDeclaredMethod("getAllFlags");
@@ -56,14 +62,13 @@ final class ArtAudio {
             case "playerAttributes": case "playerEvent": case "playerSessionId":
                 if (!players.contains((Integer)args[0])) throw new IllegalArgumentException("Unknown local audio player");
                 return null;
-            // Windows owns endpoint volume. Android tracks retain their
-            // own per-player gain without changing other Windows applications.
+            // The host owns endpoint volume. Android tracks retain their own per-player gain.
             case "isVolumeFixed": return true;
-            case "getStreamVolume": case "getStreamMaxVolume": case "getLastAudibleStreamVolume": return available() ? 15 : 0;
+            case "getStreamVolume": case "getStreamMaxVolume": case "getLastAudibleStreamVolume": return hasOutput.getAsBoolean() ? 15 : 0;
             case "getStreamMinVolume": return 0;
             case "isStreamMute": case "isMasterMute": case "isMicrophoneMuted": case "isBluetoothScoOn":
             case "isBluetoothA2dpOn": case "isSpeakerphoneOn": case "isAudioServerRunning":
-                return method.getName().equals("isAudioServerRunning") && available();
+                return method.getName().equals("isAudioServerRunning") && hasOutput.getAsBoolean();
             case "getMode": return AudioManager.MODE_NORMAL;
             case "getRingerModeExternal": case "getRingerModeInternal": return AudioManager.RINGER_MODE_NORMAL;
             case "getDevicesForAttributes": return new java.util.ArrayList<>();
@@ -103,7 +108,7 @@ final class ArtAudio {
             case "getSupportedHeadTrackingModes": return new int[0];
             case "getActualHeadTrackingMode": case "getDesiredHeadTrackingMode": return -2;
             case "requestAudioFocus": {
-                if (!available() || (Integer)args[1]!=AudioManager.AUDIOFOCUS_GAIN)
+                if (!hasOutput.getAsBoolean() || (Integer)args[1]!=AudioManager.AUDIOFOCUS_GAIN)
                     return AudioManager.AUDIOFOCUS_REQUEST_FAILED;
                 IInterface dispatcher=null; int index=-1;
                 for(int i=0;i<method.getParameterTypes().length;i++)

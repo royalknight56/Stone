@@ -23,6 +23,7 @@ import java.util.Map;
 final class ArtServiceHost {
     private final ArtPackage apk;
     private final int user;
+    private final boolean bindingTokens;
     private ArtApplication application;
     private final Map<ComponentName, Record> services = new LinkedHashMap<>();
     private final Map<IBinder, Record> tokens = new HashMap<>();
@@ -55,7 +56,24 @@ final class ArtServiceHost {
         Connection(Binding binding, IInterface receiver, long flags) { this.binding = binding; this.receiver = receiver; this.flags = flags; }
     }
 
-    ArtServiceHost(ArtPackage apk, int user) { this.apk = apk; this.user = user; }
+    ArtServiceHost(ArtPackage apk, int user) { this(apk, user, true); }
+
+    static ArtServiceHost forPlatformImage(ArtPackage apk, int user) throws ReflectiveOperationException {
+        Class<?> thread = Class.forName("android.app.IApplicationThread");
+        try {
+            thread.getMethod("scheduleUnbindService", IBinder.class, IBinder.class, Intent.class);
+            return new ArtServiceHost(apk, user, true);
+        } catch (NoSuchMethodException olderImage) {
+            thread.getMethod("scheduleUnbindService", IBinder.class, Intent.class);
+            return new ArtServiceHost(apk, user, false);
+        }
+    }
+
+    private ArtServiceHost(ArtPackage apk, int user, boolean bindingTokens) {
+        this.apk = apk;
+        this.user = user;
+        this.bindingTokens = bindingTokens;
+    }
     synchronized void attach(ArtApplication application) { this.application = application; }
     synchronized boolean hasWork() { return !services.isEmpty() || !tokens.isEmpty(); }
 
@@ -69,18 +87,7 @@ final class ArtServiceHost {
         switch (method.getName()) {
             case "startService": {
                 owner((String) args[4], (Integer) args[6]);
-                ServiceInfo info = resolve((Intent) args[1]);
-                if (info == null) return null;
-                Record record = obtain(info);
-                record.started = true;
-                if (record.startId == Integer.MAX_VALUE) throw new IllegalStateException("Service start IDs exhausted");
-                Class<?> startType = Class.forName("android.app.ServiceStartArgs");
-                Object start = startType.getConstructor(boolean.class, int.class, int.class, Intent.class)
-                    .newInstance(false, ++record.startId, 0, new Intent((Intent) args[1]));
-                Class<?> slice = Class.forName("android.content.pm.ParceledListSlice");
-                schedule("scheduleServiceArgs", new Class<?>[]{IBinder.class, slice}, record.token,
-                    slice.getConstructor(List.class).newInstance(java.util.Collections.singletonList(start)));
-                return record.name;
+                return start((Intent) args[1]);
             }
             case "stopService": {
                 checkUser((Integer) args[3]);
@@ -105,7 +112,7 @@ final class ArtServiceHost {
             case "unbindService": return unbind((IInterface) args[0]);
             case "publishService": {
                 Record record = token((IBinder) args[0]);
-                Binding binding = binding(record, (IBinder) args[1]);
+                Binding binding = binding(record, args[1]);
                 binding.binder = (IBinder) args[2];
                 binding.published = true;
                 binding.pending = false;
@@ -114,7 +121,7 @@ final class ArtServiceHost {
             }
             case "unbindFinished": {
                 Record record = token((IBinder) args[0]);
-                Binding binding = binding(record, (IBinder) args[1]);
+                Binding binding = binding(record, args[1]);
                 record.unbinding.remove(binding);
                 unbound(binding, true);
                 return null;
@@ -124,12 +131,12 @@ final class ArtServiceHost {
                 switch ((Integer) args[1]) {
                     case 2: tokens.remove(record.token); break; // STOP
                     case 3: { // REBIND
-                        Binding binding = record.rebinding.removeFirst();
+                        Binding binding = finishedBinding(record, record.rebinding, args);
                         binding.pending = false;
                         if (!binding.unbinding && !record.stopping) deliver(binding);
                         break;
                     }
-                    case 4: unbound(record.unbinding.removeFirst(), false); break; // UNBIND
+                    case 4: unbound(finishedBinding(record, record.unbinding, args), false); break; // UNBIND
                     default: break; // Creation/start completion; Android owns invocation and return value.
                 }
                 return null;
@@ -177,6 +184,21 @@ final class ArtServiceHost {
         }
     }
 
+    synchronized ComponentName start(Intent intent) throws ReflectiveOperationException {
+        ServiceInfo info = resolve(intent);
+        if (info == null) return null;
+        Record record = obtain(info);
+        record.started = true;
+        if (record.startId == Integer.MAX_VALUE) throw new IllegalStateException("Service start IDs exhausted");
+        Class<?> startType = Class.forName("android.app.ServiceStartArgs");
+        Object start = startType.getConstructor(boolean.class, int.class, int.class, Intent.class)
+            .newInstance(false, ++record.startId, 0, new Intent(intent));
+        Class<?> slice = Class.forName("android.content.pm.ParceledListSlice");
+        schedule("scheduleServiceArgs", new Class<?>[]{IBinder.class, slice}, record.token,
+            slice.getConstructor(List.class).newInstance(java.util.Collections.singletonList(start)));
+        return record.name;
+    }
+
     private void owner(String name, int requestedUser) {
         checkUser(requestedUser);
         if (!apk.applicationInfo.packageName.equals(name)) throw new SecurityException("Service caller is outside the local application");
@@ -212,17 +234,31 @@ final class ArtServiceHost {
         if (record == null) throw new SecurityException("Unknown service token");
         return record;
     }
-    private Binding binding(Record record, IBinder token) {
-        for (Binding binding : record.bindings.values()) if (binding.token == token) return binding;
-        throw new SecurityException("Unknown service binding token");
+    private Binding binding(Record record, Object identity) {
+        if (bindingTokens) {
+            for (Binding binding : record.bindings.values()) if (binding.token == identity) return binding;
+        } else {
+            Binding binding = record.bindings.get(new Intent.FilterComparison((Intent) identity));
+            if (binding != null) return binding;
+        }
+        throw new SecurityException("Unknown service binding");
+    }
+    private Binding finishedBinding(Record record, ArrayDeque<Binding> pending, Object[] args) {
+        if (bindingTokens) return pending.removeFirst();
+        Binding binding = binding(record, args[4]);
+        if (!pending.remove(binding)) throw new IllegalStateException("Service binding completion was not pending");
+        return binding;
     }
     private int bind(Object[] args) throws ReflectiveOperationException {
         owner((String) args[7], (Integer) args[8]);
         long flags = ((Number) args[5]).longValue();
+        boolean externalOrNamed = args[6] != null || (flags & 0x80000000L) != 0;
+        // The macOS host handles isolated bindings before the local service dispatcher.
+        if (!bindingTokens && externalOrNamed) return 0;
         Intent intent = (Intent) args[2];
         ServiceInfo info = resolve(intent);
         if (info == null) return 0;
-        if (args[6] != null || (flags & 0x80000000L) != 0) throw new UnsupportedOperationException("External and named service instances are not connected yet");
+        if (externalOrNamed) throw new UnsupportedOperationException("External and named service instances are not connected yet");
         Record record = services.get(new ComponentName(info.packageName, info.name));
         if (record == null && (flags & Context.BIND_AUTO_CREATE) == 0) return 0;
         if (record == null) record = obtain(info);
@@ -246,8 +282,15 @@ final class ArtServiceHost {
         boolean rebind = binding.published && binding.rebind;
         binding.rebind = false;
         if (rebind) binding.service.rebinding.add(binding);
-        schedule("scheduleBindService", new Class<?>[]{IBinder.class, IBinder.class, Intent.class, boolean.class, int.class, long.class},
-            binding.service.token, binding.token, new Intent(binding.intent), rebind, 2, 0L);
+        // Older images identify a binding by its Intent filter. Newer images carry
+        // a separate binding token with the same lifecycle operations.
+        if (bindingTokens) {
+            schedule("scheduleBindService", new Class<?>[]{IBinder.class, IBinder.class, Intent.class, boolean.class, int.class, long.class},
+                binding.service.token, binding.token, new Intent(binding.intent), rebind, 2, 0L);
+        } else {
+            schedule("scheduleBindService", new Class<?>[]{IBinder.class, Intent.class, boolean.class, int.class, long.class},
+                binding.service.token, new Intent(binding.intent), rebind, 2, 0L);
+        }
     }
     private boolean unbind(IInterface receiver) throws ReflectiveOperationException {
         List<Connection> list = connections.remove(receiver.asBinder());
@@ -258,8 +301,13 @@ final class ArtServiceHost {
             if (binding.clients.isEmpty() && !binding.unbinding && !binding.service.stopping) {
                 binding.unbinding = true;
                 binding.service.unbinding.add(binding);
-                schedule("scheduleUnbindService", new Class<?>[]{IBinder.class, IBinder.class, Intent.class},
-                    binding.service.token, binding.token, new Intent(binding.intent));
+                if (bindingTokens) {
+                    schedule("scheduleUnbindService", new Class<?>[]{IBinder.class, IBinder.class, Intent.class},
+                        binding.service.token, binding.token, new Intent(binding.intent));
+                } else {
+                    schedule("scheduleUnbindService", new Class<?>[]{IBinder.class, Intent.class},
+                        binding.service.token, new Intent(binding.intent));
+                }
             }
         }
         return true;
@@ -286,9 +334,16 @@ final class ArtServiceHost {
         for (Connection connection : new ArrayList<>(binding.clients)) connected(connection, false);
     }
     private void connected(Connection connection, boolean dead) throws ReflectiveOperationException {
-        Class.forName("android.app.IServiceConnection").getMethod("connected", ComponentName.class, IBinder.class,
-            Class.forName("android.app.IBinderSession"), boolean.class).invoke(connection.receiver,
-                connection.binding.service.name, dead ? null : connection.binding.binder, null, dead);
+        Class<?> serviceConnection = Class.forName("android.app.IServiceConnection");
+        ComponentName name = connection.binding.service.name;
+        IBinder binder = dead ? null : connection.binding.binder;
+        if (bindingTokens) {
+            serviceConnection.getMethod("connected", ComponentName.class, IBinder.class,
+                Class.forName("android.app.IBinderSession"), boolean.class).invoke(connection.receiver, name, binder, null, dead);
+        } else {
+            serviceConnection.getMethod("connected", ComponentName.class, IBinder.class, boolean.class)
+                .invoke(connection.receiver, name, binder, dead);
+        }
     }
     private void schedule(String name, Class<?>[] signature, Object... args) throws ReflectiveOperationException {
         application.scheduleService(name, signature, args);

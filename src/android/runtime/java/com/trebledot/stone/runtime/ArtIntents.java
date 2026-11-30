@@ -13,15 +13,16 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** PendingIntent identity and delivery for local activities and broadcasts. */
+/** PendingIntent identity and delivery for application-local Android components. */
 final class ArtIntents {
     private static native boolean available();
     private static native String[] exchange(String owner, String[] fields) throws java.io.IOException;
     private final ArtPackage apk;
     private final int user;
     private final ArtBroadcasts broadcasts;
-    private final boolean remote = available();
+    private final boolean remote;
     private final ClassLoader loader;
+    private final ArtServiceHost services;
     private final java.util.concurrent.atomic.AtomicInteger deliveries = new java.util.concurrent.atomic.AtomicInteger();
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean attached;
@@ -31,7 +32,7 @@ final class ArtIntents {
     private volatile boolean warned;
     private final Map<Key, Record> records = new HashMap<>();
     private final Map<IBinder, Record> tokens = new HashMap<>();
-    private static final int BROADCAST = 1, ACTIVITY = 2;
+    private static final int BROADCAST = 1, ACTIVITY = 2, SERVICE = 4, FOREGROUND_SERVICE = 5;
 
     private static final class Key {
         final int type, code, flags;
@@ -58,7 +59,19 @@ final class ArtIntents {
     }
 
     ArtIntents(ArtPackage apk, int user, ArtBroadcasts broadcasts, ClassLoader loader) throws ReflectiveOperationException {
+        this(apk, user, broadcasts, loader, available(), null);
+    }
+
+    static ArtIntents localOnly(ArtPackage apk, int user, ArtBroadcasts broadcasts, ClassLoader loader, ArtServiceHost services)
+            throws ReflectiveOperationException {
+        return new ArtIntents(apk, user, broadcasts, loader, false, services);
+    }
+
+    private ArtIntents(ArtPackage apk, int user, ArtBroadcasts broadcasts, ClassLoader loader, boolean remote, ArtServiceHost services)
+            throws ReflectiveOperationException {
         this.apk = apk; this.user = user; this.broadcasts = broadcasts; this.loader = loader;
+        this.remote = remote;
+        this.services = services;
         if (remote) {
             String after = "";
             for (int count = 0; ; ++count) {
@@ -139,6 +152,14 @@ final class ArtIntents {
         if (component != null && !owner.equals(component.getPackageName()) || component == null && !owner.equals(intent.getPackage()))
             throw new SecurityException("PendingIntent must target the local application");
     }
+    private static boolean serviceSender(int type) { return type == SERVICE || type == FOREGROUND_SERVICE; }
+
+    private void validateServiceTarget(Intent intent) {
+        validate(intent);
+        ComponentName component = intent.getComponent();
+        if (component == null || intent.getPackage() != null && !component.getPackageName().equals(intent.getPackage()))
+            throw new IllegalArgumentException("Service PendingIntent requires an explicit local component");
+    }
     private static String encode(Record record, Intent intent) {
         Parcel parcel = Parcel.obtain();
         try {
@@ -193,17 +214,17 @@ final class ArtIntents {
         int type = (Integer) args[0], flags = (Integer) args[8];
         boolean lookupOnly = (flags & PendingIntent.FLAG_NO_CREATE) != 0;
         Intent[] intents = (Intent[]) args[6];
-        if (type != ACTIVITY && type != BROADCAST || intents == null || intents.length != 1) {
+        boolean service = services != null && serviceSender(type);
+        if (type != ACTIVITY && type != BROADCAST && !service || intents == null || intents.length != 1) {
             if (lookupOnly) return null;
-            throw new UnsupportedOperationException("ART PendingIntent requires one local activity or broadcast");
+            throw new UnsupportedOperationException("ART PendingIntent requires one supported local target");
         }
         String owner = apk.applicationInfo.packageName;
         Intent intent = intents[0];
-        ComponentName component = intent.getComponent();
-        if (!owner.equals(args[1]) || (Integer) args[10] != user
-                || component != null && !owner.equals(component.getPackageName())
-                || component == null && !owner.equals(intent.getPackage()))
+        if (!owner.equals(args[1]) || (Integer) args[10] != user)
             throw new SecurityException("PendingIntent must target the local application and user");
+        if (service) validateServiceTarget(intent);
+        else validate(intent);
         int identityFlags = flags & ~(PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT);
         String[] types = (String[]) args[7];
         Key key = new Key(type, (Integer) args[5], identityFlags, intent, types == null ? null : types[0]);
@@ -273,12 +294,15 @@ final class ArtIntents {
             }
             intent = new Intent(record.intent);
             if (extra != null && (record.key.flags & PendingIntent.FLAG_IMMUTABLE) == 0) intent.fillIn(extra, record.key.flags);
+            if (serviceSender(record.key.type)) validateServiceTarget(intent);
             if ((record.key.flags & PendingIntent.FLAG_ONE_SHOT) != 0) cancelLocal(record);
         }
         String type = record.key.resolvedType == null ? resolvedType : record.key.resolvedType;
-        int result = record.key.type == ACTIVITY
-            ? ArtServices.activities.start(apk.applicationInfo.packageName, intent, null, null, -1) : 0;
-        if (record.key.type == BROADCAST) broadcasts.dispatch(intent, type, apk.applicationInfo.uid, apk.applicationInfo.packageName);
+        int result = 0;
+        if (record.key.type == ACTIVITY) result = ArtServices.activities.start(apk.applicationInfo.packageName, intent, null, null, -1);
+        else if (record.key.type == BROADCAST) broadcasts.dispatch(intent, type, apk.applicationInfo.uid, apk.applicationInfo.packageName);
+        // Foreground state begins when the app Service promotes itself, as with a direct start.
+        else if (services.start(intent) == null) result = -96;
         if (result >= 0 && finished != null) Class.forName("android.content.IIntentReceiver")
             .getMethod("performReceive", Intent.class, int.class, String.class, Bundle.class, boolean.class, boolean.class, int.class)
             .invoke(finished, intent, code, null, null, false, false, user);

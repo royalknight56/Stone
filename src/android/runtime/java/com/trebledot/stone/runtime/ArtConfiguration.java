@@ -12,7 +12,7 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.util.Properties;
 
-/** Windows UI preferences and this application's explicit Android overrides. */
+/** Host defaults and this application's explicit Android UI overrides. */
 public final class ArtConfiguration {
     private static native String readHostState();
     private static native int readDisplayDensity();
@@ -42,10 +42,23 @@ public final class ArtConfiguration {
 
     static synchronized void attach(ArtPackage value) {
         initialize();
-        apk = value;
         float density = Resources.getSystem().getDisplayMetrics().density;
-        windowWidth = Math.max(1, Math.round(360 * density));
-        windowHeight = Math.max(1, Math.round(640 * density));
+        attach(value, Math.max(1, Math.round(360 * density)), Math.max(1, Math.round(640 * density)));
+    }
+
+    static synchronized void attachWindow(ArtPackage value) {
+        Configuration config = current();
+        LocaleList locales = config.getLocales().isEmpty() ? LocaleList.getDefault() : config.getLocales();
+        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        read(locales.toLanguageTags() + (dark ? "|dark" : "|light"));
+        // The software window already initialized its display metrics.
+        attach(value, 0, 0);
+    }
+
+    private static void attach(ArtPackage value, int width, int height) {
+        apk = value;
+        windowWidth = width;
+        windowHeight = height;
         Properties preferences = new Properties();
         File file = preferences();
         if (file.isFile()) try (FileInputStream input = new FileInputStream(file)) {
@@ -97,22 +110,30 @@ public final class ArtConfiguration {
 
     private static void geometry(Configuration config, android.util.DisplayMetrics metrics) {
         if (windowWidth <= 0 || windowHeight <= 0) return;
-        metrics.widthPixels = windowWidth; metrics.heightPixels = windowHeight;
-        config.screenWidthDp = Math.max(1, (int) (windowWidth / metrics.density));
-        config.screenHeightDp = Math.max(1, (int) (windowHeight / metrics.density));
-        config.smallestScreenWidthDp = Math.min(config.screenWidthDp, config.screenHeightDp);
-        config.orientation = windowWidth > windowHeight ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
         try {
-            int layout = (Integer) Configuration.class.getMethod("resetScreenLayout", int.class).invoke(null, config.screenLayout);
-            config.screenLayout = (Integer) Configuration.class.getMethod("reduceScreenLayout", int.class, int.class, int.class)
-                .invoke(null, layout, Math.max(config.screenWidthDp, config.screenHeightDp), config.smallestScreenWidthDp);
-            Object window = Configuration.class.getField("windowConfiguration").get(config);
-            android.graphics.Rect bounds = new android.graphics.Rect(0, 0, windowWidth, windowHeight);
-            for (String method : new String[]{"setBounds", "setAppBounds", "setMaxBounds"})
-                window.getClass().getMethod(method, android.graphics.Rect.class).invoke(window, bounds);
-            window.getClass().getMethod("setWindowingMode", int.class).invoke(window, resizableWindow() ? 5 : 1);
+            setWindowGeometry(config, metrics, windowWidth, windowHeight, resizableWindow());
             if (ArtServices.display != null) ArtServices.display.resize(windowWidth, windowHeight, displayDensity);
-        } catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not update ART window geometry", error); }
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not update ART window geometry", error);
+        }
+    }
+
+    static void setWindowGeometry(Configuration config, android.util.DisplayMetrics metrics,
+                                  int width, int height, boolean resizable) throws ReflectiveOperationException {
+        metrics.widthPixels = width;
+        metrics.heightPixels = height;
+        config.screenWidthDp = Math.max(1, (int) (width / metrics.density));
+        config.screenHeightDp = Math.max(1, (int) (height / metrics.density));
+        config.smallestScreenWidthDp = Math.min(config.screenWidthDp, config.screenHeightDp);
+        config.orientation = width > height ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
+        int layout = (Integer) Configuration.class.getMethod("resetScreenLayout", int.class).invoke(null, config.screenLayout);
+        config.screenLayout = (Integer) Configuration.class.getMethod("reduceScreenLayout", int.class, int.class, int.class)
+            .invoke(null, layout, Math.max(config.screenWidthDp, config.screenHeightDp), config.smallestScreenWidthDp);
+        Object window = Configuration.class.getField("windowConfiguration").get(config);
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, width, height);
+        for (String method : new String[]{"setBounds", "setAppBounds", "setMaxBounds"})
+            window.getClass().getMethod(method, android.graphics.Rect.class).invoke(window, bounds);
+        window.getClass().getMethod("setWindowingMode", int.class).invoke(window, resizable ? 5 : 1);
     }
 
     static synchronized void setApplicationLocales(LocaleList locales) {
@@ -167,10 +188,12 @@ public final class ArtConfiguration {
         Configuration config = new Configuration(previous);
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
         metrics.setTo(Resources.getSystem().getDisplayMetrics());
-        config.densityDpi = metrics.densityDpi = displayDensity;
-        metrics.density = displayDensity / 160.0f;
-        metrics.scaledDensity = metrics.density * config.fontScale;
-        metrics.xdpi = metrics.ydpi = displayDensity * (96.0f / 160.0f);
+        if (displayDensity > 0) {
+            config.densityDpi = metrics.densityDpi = displayDensity;
+            metrics.density = displayDensity / 160.0f;
+            metrics.scaledDensity = metrics.density * config.fontScale;
+            metrics.xdpi = metrics.ydpi = displayDensity * (96.0f / 160.0f);
+        }
         geometry(config, metrics);
         config.setLocales(locales);
         config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
@@ -188,7 +211,7 @@ public final class ArtConfiguration {
         Resources.getSystem().updateConfiguration(config, metrics);
         if(ArtServices.display!=null) try { ArtServices.display.configurationChanged(config); }
         catch(ReflectiveOperationException error) { throw new IllegalStateException("Could not update window context configuration",error); }
-        if(apk!=null) try {
+        if(apk!=null && displayDensity > 0) try {
             // Compose's cached text images already contain density-scaled
             // pixels. New bitmap defaults must match the drawing Canvas so
             // drawBitmap does not apply that density a second time.

@@ -24,7 +24,7 @@ final class ArtClipboard {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<IBinder,IInterface> listeners = new LinkedHashMap<>();
     private ClipData primary;
-    private final boolean remote = available();
+    private final boolean remote;
     private Snapshot host = new Snapshot(new String[]{"","0","0","","",""});
     private long revision;
     private boolean warned;
@@ -40,7 +40,16 @@ final class ArtClipboard {
     }
 
     ArtClipboard(String owner, int user) {
+        this(owner, user, available());
+    }
+
+    static ArtClipboard localOnly(String owner, int user) {
+        return new ArtClipboard(owner, user, false);
+    }
+
+    private ArtClipboard(String owner, int user, boolean remote) {
         this.owner = owner; this.user = user;
+        this.remote = remote;
         if (remote) java.util.concurrent.Executors.newSingleThreadScheduledExecutor(action -> {
             Thread thread = new Thread(action,"Stone clipboard state"); thread.setDaemon(true); return thread;
         }).scheduleWithFixedDelay(this::poll,0,500,java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -109,11 +118,16 @@ final class ArtClipboard {
         return result;
     }
     private void changed() {
+        if (!remote) revision++;
         for (IInterface listener : listeners.values().toArray(new IInterface[0])) main.post(() -> {
             synchronized (ArtClipboard.this) { if (listeners.get(listener.asBinder()) != listener) return; }
             try { Class.forName("android.content.IOnPrimaryClipChangedListener").getMethod("dispatchPrimaryClipChanged").invoke(listener); }
             catch (ReflectiveOperationException error) { Log.w("StoneClipboard","Clipboard listener failed",error); }
         });
+    }
+    synchronized long revision() { return revision; }
+    synchronized String localTextSince(long previous) {
+        return remote || revision == previous || primary == null ? null : primary.getItemAt(0).getText().toString();
     }
     synchronized Object call(Object instance, Method method, Object[] args) throws Exception {
         String name = method.getName();

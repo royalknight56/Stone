@@ -1,17 +1,21 @@
 package com.trebledot.stone.runtime;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.IBinder;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Local task state for Activity tokens owned by this Windows process. */
 final class ArtActivities {
+    static final int LOCAL_TASK_ID = 1;
     private static final class Record {
         volatile int requestedOrientation;
         final ComponentName component;
@@ -43,10 +47,13 @@ final class ArtActivities {
         if (!recreating && cross != null) cross.removed(token);
     }
     void setApplication(ArtApplication application) {
+        setApplication(application, true);
+    }
+    void setApplication(ArtApplication application, boolean allowCrossProcess) {
         if (cross != null) cross.close();
         cross = null;
         this.application = application;
-        if (application != null) cross = new ArtCrossActivities(application);
+        if (application != null && allowCrossProcess) cross = new ArtCrossActivities(application);
         if (ArtServices.broadcasts != null) ArtServices.broadcasts.attach(application);
         if (ArtServices.installer != null) ArtServices.installer.attach(application == null ? null : application.context);
         if (ArtServices.serviceHost != null) ArtServices.serviceHost.attach(application);
@@ -60,9 +67,21 @@ final class ArtActivities {
     Activity currentActivity(Activity fallback) {
         return application == null ? fallback : application.currentActivity(fallback);
     }
+
+    List<ActivityManager.RunningTaskInfo> runningTasks(int callerUid, int limit,
+            boolean keepIntentExtras, int displayId) throws ReflectiveOperationException {
+        ArtApplication current = application;
+        return current == null ? new ArrayList<>() : current.runningTasks(callerUid, limit, keepIntentExtras, displayId);
+    }
     Intent retainedIntent(Activity activity) {
         try { return application == null ? activity.getIntent() : application.retainedIntent(activity); }
         catch (ReflectiveOperationException error) { throw new IllegalStateException("Cannot read retained launch Intent",error); }
+    }
+
+    int postLocalResult(IBinder caller, String who, int request, int result, Intent data) {
+        ArtApplication current = application;
+        if (current == null || caller == null || !records.containsKey(caller)) return -94;
+        return current.postResult(caller, who, request, result, data) ? 0 : -96;
     }
 
     int start(String packageName, Intent intent, IBinder caller, String who, int request) {
@@ -131,7 +150,7 @@ final class ArtActivities {
             // Android window-transition animation/compositor to override.
             case "overridePendingTransition": return null;
             case "setTaskDescription": record.description = arguments[1]; return null;
-            case "getTaskForActivity": return 1;
+            case "getTaskForActivity": return LOCAL_TASK_ID;
             case "finishActivity":
                 Intent result = cross == null ? (Intent)arguments[2] : cross.copyResult((IBinder)arguments[0],(Intent)arguments[2]);
                 return application.postFinish((IBinder) arguments[0], (Integer) arguments[1], result);

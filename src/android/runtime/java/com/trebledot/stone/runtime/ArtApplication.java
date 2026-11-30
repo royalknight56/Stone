@@ -2,13 +2,17 @@ package com.trebledot.stone.runtime;
 
 import android.app.Application;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Instrumentation;
+import android.app.TaskInfo;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Handler;
 import android.os.IBinder;
+import android.view.Display;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -27,12 +31,27 @@ public final class ArtApplication {
     private ArtPackageEvents packageEvents;
     private final Object thread;
     private final Object loadedApk;
+    private final Runnable closeWindow;
     private final Handler main = new Handler(android.os.Looper.getMainLooper());
     private final ArrayList<Screen> task = new ArrayList<>();
+    private final boolean reportRunningTasks;
+    private volatile TaskSnapshot runningTask;
     private enum Phase { ATTACHED, CREATED, STARTED, RESUMED, PAUSED, STOPPED, DESTROYED }
     private volatile int activityImportance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
 
     int activityImportance() { return activityImportance; }
+
+    private static final class TaskSnapshot {
+        final Screen base;
+        final Screen top;
+        final int size;
+
+        TaskSnapshot(Screen base, Screen top, int size) {
+            this.base = base;
+            this.top = top;
+            this.size = size;
+        }
+    }
 
     private static final class Screen {
         final Activity activity;
@@ -41,26 +60,40 @@ public final class ArtApplication {
         final String resultWho;
         final int requestCode;
         final ActivityInfo info;
+        final Intent launchIntent;
         Object client;
         Phase phase = Phase.ATTACHED;
 
-        Screen(Activity activity, IBinder token, IBinder caller, String resultWho, int requestCode, ActivityInfo info) {
+        Screen(Activity activity, IBinder token, IBinder caller, String resultWho, int requestCode,
+                ActivityInfo info, Intent launchIntent) {
             this.activity = activity;
             this.token = token;
             this.caller = caller;
             this.resultWho = resultWho;
             this.requestCode = requestCode;
             this.info = info;
+            this.launchIntent = launchIntent;
+        }
+
+        ComponentName component() {
+            return new ComponentName(info.packageName, info.targetActivity == null ? info.name : info.targetActivity);
         }
     }
 
     private ArtApplication(ArtPackage apk, Context context, Application application,
             Object thread, Object loadedApk) {
+        this(apk, context, application, thread, loadedApk, ArtWindow::close, false);
+    }
+
+    ArtApplication(ArtPackage apk, Context context, Application application,
+            Object thread, Object loadedApk, Runnable closeWindow, boolean reportRunningTasks) {
         this.apk = apk;
         this.context = context;
         this.application = application;
         this.thread = thread;
         this.loadedApk = loadedApk;
+        this.closeWindow = closeWindow;
+        this.reportRunningTasks = reportRunningTasks;
     }
 
     private Screen createActivity(ActivityInfo info, Intent intent, IBinder caller, String who, int request)
@@ -82,7 +115,8 @@ public final class ArtApplication {
         ArtServices.activities.register(token, info, caller, request);
         try {
             attachActivity(instance, token, info, intent, instrumentation, retained);
-            Screen screen = new Screen(instance, token, caller, who, request, info);
+            Screen screen = new Screen(instance, token, caller, who, request, info,
+                reportRunningTasks ? new Intent(intent) : null);
             registerClient(screen, intent);
             return screen;
         } catch (ReflectiveOperationException | RuntimeException | Error error) {
@@ -202,6 +236,7 @@ public final class ArtApplication {
         try {
             if (previous != null) pause(previous);
             task.add(next);
+            publishRunningTask();
             invoke(Activity.class, next.activity, "performCreate", new Class<?>[]{android.os.Bundle.class}, (Object) null);
             phase(next, Phase.CREATED);
             if (!next.activity.isFinishing()) {
@@ -213,6 +248,7 @@ public final class ArtApplication {
             return next;
         } catch (ReflectiveOperationException | RuntimeException | Error failure) {
             task.remove(next);
+            publishRunningTask();
             try { destroy(next); }
             catch (ReflectiveOperationException | RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
@@ -221,6 +257,40 @@ public final class ArtApplication {
 
     private Screen top() {
         return task.isEmpty() ? null : task.get(task.size() - 1);
+    }
+
+    private void publishRunningTask() {
+        if (reportRunningTasks)
+            runningTask = task.isEmpty() ? null : new TaskSnapshot(task.get(0), top(), task.size());
+    }
+
+    List<ActivityManager.RunningTaskInfo> runningTasks(int callerUid, int limit,
+            boolean keepIntentExtras, int displayId) throws ReflectiveOperationException {
+        TaskSnapshot task = runningTask;
+        List<ActivityManager.RunningTaskInfo> result = new ArrayList<>(1);
+        if (task == null || callerUid != apk.applicationInfo.uid || limit <= 0
+                || displayId != Display.DEFAULT_DISPLAY && displayId != Display.INVALID_DISPLAY) return result;
+
+        ActivityManager.RunningTaskInfo info = new ActivityManager.RunningTaskInfo();
+        info.id = info.taskId = ArtActivities.LOCAL_TASK_ID;
+        info.isRunning = true;
+        info.numActivities = task.size;
+        info.baseActivity = task.base.component();
+        info.topActivity = task.top.component();
+        Intent launch = task.base.launchIntent;
+        info.baseIntent = keepIntentExtras ? new Intent(launch) : launch.cloneFilter();
+        info.baseIntent.setFlags(launch.getFlags());
+        if (task.base.info.targetActivity != null) {
+            info.origActivity = launch.getComponent();
+            info.baseIntent.setComponent(info.baseActivity);
+        }
+        field(TaskInfo.class, "displayId").setInt(info, Display.DEFAULT_DISPLAY);
+        field(TaskInfo.class, "userId").setInt(info, 0);
+        field(TaskInfo.class, "effectiveUid").setInt(info, callerUid);
+        field(TaskInfo.class, "isVisible").setBoolean(info,
+            activityImportance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE);
+        result.add(info);
+        return result;
     }
 
     Activity currentActivity(Activity fallback) {
@@ -322,6 +392,7 @@ public final class ArtApplication {
         Screen next = createActivity(previous.info, intent, previous.caller,
             previous.resultWho, previous.requestCode, previous.token, retained);
         task.set(index, next);
+        publishRunningTask();
         invoke(Activity.class, next.activity, "performCreate", new Class<?>[]{android.os.Bundle.class}, saved);
         phase(next, Phase.CREATED);
         if (next.activity.isFinishing()) return;
@@ -356,10 +427,11 @@ public final class ArtApplication {
             boolean wasTop = screen == top();
             ArtServices.activities.finishExternal(token,resultCode,result);
             task.remove(i);
+            publishRunningTask();
             destroy(screen);
             Screen next = top();
             if (next == null) {
-                ArtWindow.close();
+                closeWindow.run();
             } else {
                 if (wasTop && next.phase == Phase.STOPPED) {
                     invoke(Activity.class, next.activity, "performRestart", new Class<?>[]{boolean.class}, true);
@@ -429,10 +501,21 @@ public final class ArtApplication {
         }
     }
 
+    boolean postResult(IBinder caller, String who, int request, int result, Intent data) {
+        return main.post(() -> {
+            try { deliverExternalResult(caller, who, request, result, data); }
+            catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not deliver ART Activity result", error); }
+        });
+    }
+
     /** Stops the current Activity before the host releases its package resources. */
     public void destroyActivity() throws ReflectiveOperationException {
         requireMainThread();
-        while (!task.isEmpty()) destroy(task.remove(task.size() - 1));
+        while (!task.isEmpty()) {
+            Screen screen = task.remove(task.size() - 1);
+            publishRunningTask();
+            destroy(screen);
+        }
     }
 
     private static void requireMainThread() {

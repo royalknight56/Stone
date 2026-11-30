@@ -11,7 +11,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Cached Windows power status. Native polling never runs on an APK's UI thread. */
+/** Android battery queries and broadcasts backed by host power status. */
 final class ArtBattery {
     private static final int UNKNOWN = 255;
     private final ArtBroadcasts broadcasts;
@@ -24,14 +24,22 @@ final class ArtBattery {
     private boolean sentLow;
 
     ArtBattery(ArtBroadcasts broadcasts) throws ReflectiveOperationException {
+        this(broadcasts, null);
+    }
+
+    static ArtBattery fromSnapshot(ArtBroadcasts broadcasts, int[] snapshot) throws ReflectiveOperationException {
+        return new ArtBattery(broadcasts, java.util.Objects.requireNonNull(snapshot));
+    }
+
+    private ArtBattery(ArtBroadcasts broadcasts, int[] snapshot) throws ReflectiveOperationException {
         this.broadcasts = broadcasts;
         warning = Math.min(100, Math.max(config("config_criticalBatteryWarningLevel", 5), config("config_lowBatteryWarningLevel", 15)));
         closeWarning = Math.min(100, warning + Math.max(0, config("config_lowBatteryCloseWarningBump", 5)));
-        try { state = new State(queryHostState(), null, warning, closeWarning); }
-        catch (Exception error) { Log.w("StoneBattery", "Cannot read initial Windows power status", error); state = new State(new int[]{255, 255, 255, 255}, null, warning, closeWarning); }
+        try { state = new State(snapshot == null ? queryHostState() : snapshot, null, warning, closeWarning); }
+        catch (Exception error) { Log.w("StoneBattery", "Cannot read initial host power status", error); state = new State(new int[]{255, 255, 255, 255}, null, warning, closeWarning); }
         sentLow = Boolean.TRUE.equals(state.low);
         broadcasts.publishSystem(state.intent(), true);
-        monitor.scheduleWithFixedDelay(() -> {
+        if (snapshot == null) monitor.scheduleWithFixedDelay(() -> {
             try { publish(queryHostState()); }
             catch (Exception error) { Log.w("StoneBattery", "Cannot refresh Windows power status", error); }
         }, 1, 1, TimeUnit.SECONDS);
@@ -70,10 +78,15 @@ final class ArtBattery {
         broadcasts.publishSystem(new Intent(action).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY), false);
     }
 
+    int jobConditions() {
+        State current = state;
+        return (current.charging() ? 1 : 0) | (Boolean.FALSE.equals(current.low) ? 2 : 0);
+    }
+
     Object stats(Object instance, Method method, Object[] args) {
         switch (method.getName()) {
             case "isCharging": return state.charging();
-            case "computeChargeTimeRemaining": return -1L; // No Windows charging-time estimate is available.
+            case "computeChargeTimeRemaining": return -1L; // No charging-time estimate is available.
             default: throw new UnsupportedOperationException("ART battery stats: " + method.getName());
         }
     }
@@ -103,8 +116,8 @@ final class ArtBattery {
         final boolean absent;
         final Boolean low;
         State(int[] values, Boolean previousLow, int warning, int closeWarning) {
-            if (values == null || values.length != 4) throw new IllegalArgumentException("Invalid Windows power status");
-            for (int value : values) if (value < 0 || value > 255) throw new IllegalArgumentException("Invalid Windows power field");
+            if (values == null || values.length != 4) throw new IllegalArgumentException("Invalid host power status");
+            for (int value : values) if (value < 0 || value > 255) throw new IllegalArgumentException("Invalid host power field");
             raw = values.clone(); ac = raw[0] <= 1 ? raw[0] : UNKNOWN; saver = raw[3] <= 1 ? raw[3] : UNKNOWN;
             absent = raw[1] != UNKNOWN && (raw[1] & 128) != 0;
             // A desktop without a battery is an always-supplied Android device.
