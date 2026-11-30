@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save">Save</string>
+    <string name="retry">Try again</string>
+    <string name="back">Back</string>
+    <string name="locale_title">Application language</string>
+    <string name="locale_read_error">Could not read application languages. Please try again.</string>
+    <string name="locale_loading">Loading application languages…</string>
+    <string name="locale_save_error">Could not save application languages. Please retry.</string>
+    <string name="locale_follow_system">Follow system languages</string>
+    <string name="locale_search">Search languages</string>
+    <string name="locale_no_results">No matching languages</string>
+    <string name="locale_saving">Saving…</string>
+</resources>

@@ -1,0 +1,129 @@
+package com.trebledot.stone.runtime;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.os.IBinder;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Local task state for Activity tokens owned by this ART process. */
+final class ArtActivities {
+    static final int LOCAL_TASK_ID = 1;
+    private static final class Record {
+        volatile int requestedOrientation;
+        final ComponentName component;
+        final IBinder resultTo;
+        Object description;
+        Record(ActivityInfo info, IBinder caller, int request) {
+            requestedOrientation = info.screenOrientation;
+            component = new ComponentName(info.packageName,info.name);
+            resultTo = request >= 0 ? caller : null;
+        }
+    }
+    private final Map<IBinder, Record> records = Collections.synchronizedMap(new HashMap<>());
+    private volatile ArtApplication application;
+
+    int importance() {
+        ArtApplication current = application;
+        return current == null ? ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED : current.activityImportance();
+    }
+
+    void register(IBinder token, ActivityInfo info, IBinder caller, int request) {
+        records.putIfAbsent(token, new Record(info,caller,request));
+    }
+    void unregister(IBinder token, boolean recreating) {
+        if (!recreating) records.remove(token);
+    }
+    void setApplication(ArtApplication application) {
+        this.application = application;
+        if (ArtServices.broadcasts != null) ArtServices.broadcasts.attach(application);
+        if (ArtServices.serviceHost != null) ArtServices.serviceHost.attach(application);
+        if (ArtServices.jobs != null) ArtServices.jobs.attach(application);
+    }
+    void configurationChanged(android.content.res.Configuration config, int changes) {
+        if (application != null) application.postConfiguration(config, changes);
+    }
+
+    Activity currentActivity(Activity fallback) {
+        return application == null ? fallback : application.currentActivity(fallback);
+    }
+
+    List<ActivityManager.RunningTaskInfo> runningTasks(int callerUid, int limit,
+            boolean keepIntentExtras, int displayId) throws ReflectiveOperationException {
+        ArtApplication current = application;
+        return current == null ? new ArrayList<>() : current.runningTasks(callerUid, limit, keepIntentExtras, displayId);
+    }
+    Intent retainedIntent(Activity activity) {
+        try { return application == null ? activity.getIntent() : application.retainedIntent(activity); }
+        catch (ReflectiveOperationException error) { throw new IllegalStateException("Cannot read retained launch Intent",error); }
+    }
+
+    int postLocalResult(IBinder caller, String who, int request, int result, Intent data) {
+        ArtApplication current = application;
+        if (current == null || caller == null || !records.containsKey(caller)) return -94;
+        return current.postResult(caller, who, request, result, data) ? 0 : -96;
+    }
+
+    int start(String packageName, Intent intent, IBinder caller, String who, int request) {
+        if (Boolean.getBoolean("stone.diagnostics")) android.util.Log.i("StoneActivity","Start " + intent + " request=" + request);
+        if (application == null || !application.apk.applicationInfo.packageName.equals(packageName)) return -94;
+        if (intent == null) return -91;
+        if (intent.getComponent() != null && intent.getPackage() != null
+                && !intent.getPackage().equals(intent.getComponent().getPackageName())) return -91;
+        ActivityInfo target = ArtLocaleSettings.resolve(application.apk,intent);
+        if (target != null && caller != null && !records.containsKey(caller)) return -94;
+        if (target == null) target = application.apk.resolveActivity(intent,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (target == null) return intent.getComponent() == null ? -91 : -92;
+        if (!ArtProcess.current(application.apk).equals(target.processName)
+                && !target.name.startsWith("com.trebledot.stone.runtime.")) return -94;
+        return application.postLaunch(target, intent, caller, who, request) ? 0 : -96;
+    }
+
+    Object call(Object instance, Method method, Object[] arguments) {
+        Record record = arguments != null && arguments.length > 0 ? records.get(arguments[0]) : null;
+        // Android identifies only the Activity awaiting this result. An ordinary
+        // start or an unknown/finished token has no result caller. Never use
+        // caller-supplied Intent extras or its mutable client-side Intent.
+        if (method.getName().equals("getCallingActivity") || method.getName().equals("getCallingPackage")) {
+            Record caller = record == null ? null : records.get(record.resultTo);
+            ComponentName component = caller == null ? null : caller.component;
+            return component == null ? null : method.getName().equals("getCallingActivity") ? component : component.getPackageName();
+        }
+        if (record == null) throw new IllegalArgumentException("Unknown ART Activity token: " + method.getName());
+        switch (method.getName()) {
+            // The software host switches attached roots immediately; it has no
+            // Android window-transition animation/compositor to override.
+            case "overridePendingTransition": return null;
+            case "setTaskDescription": record.description = arguments[1]; return null;
+            case "getTaskForActivity": return LOCAL_TASK_ID;
+            case "finishActivity":
+                return application.postFinish((IBinder) arguments[0], (Integer) arguments[1], (Intent) arguments[2]);
+            case "isTopOfTask": return application.isTop((IBinder) arguments[0]);
+            case "onBackPressed":
+                if (application.hasPreviousActivity() || record.resultTo != null) {
+                    // Let the image Activity finish itself, preserving setResult,
+                    // finishAfterTransition and the framework's finishing state.
+                    try { method.getParameterTypes()[1].getMethod("requestFinish").invoke(arguments[1]); }
+                    catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not request Activity finish after Back",error); }
+                }
+                return null;
+            case "getDisplayId": return 0;
+            // Orientation requests belong to the logical Activity, including
+            // calls from native render threads and configuration recreation.
+            // The main window loop applies fixed-axis requests and dispatches
+            // the resulting ordinary resize/configuration lifecycle.
+            case "setRequestedOrientation": record.requestedOrientation = (Integer) arguments[1]; return null;
+            case "getRequestedOrientation": return record.requestedOrientation;
+            case "isInMultiWindowMode": return ArtConfiguration.resizableWindow();
+            case "isInPictureInPictureMode": return false;
+            default: throw new UnsupportedOperationException("ART activity client: " + method.getName());
+        }
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+license.workspace = true
+name = "aim-storage"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Case-sensitive APFS disk images for the guest: the compressed system image and the per-data-directory writable image (docs/storage.md)"
+
+[dependencies]
+aim-android-xml = { path = "../aim-android-xml" }
+aim-hostcall.workspace = true
+libc.workspace = true
+sha2.workspace = true

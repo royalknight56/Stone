@@ -1,0 +1,6 @@
+# Build results
+bin/
+build/
+
+# Local build settings
+CMakeUserPresets.json

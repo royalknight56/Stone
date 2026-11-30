@@ -1,0 +1,274 @@
+//! Walking this process's VM map, for `/proc/self/maps` and `smaps`,
+//! madvise and memfd views.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+const PROC_PIDREGIONINFO: i32 = 7;
+const PROC_PIDREGIONPATHINFO: i32 = 8;
+const VM_INHERIT_SHARE: u32 = 0;
+
+/// `struct proc_regioninfo` (sys/proc_info.h).
+#[repr(C)]
+struct ProcRegionInfo {
+    protection: u32,
+    max_protection: u32,
+    inheritance: u32,
+    flags: u32,
+    offset: u64,
+    behavior: u32,
+    user_wired_count: u32,
+    user_tag: u32,
+    pages_resident: u32,
+    pages_shared_now_private: u32,
+    pages_swapped_out: u32,
+    pages_dirtied: u32,
+    ref_count: u32,
+    shadow_depth: u32,
+    share_mode: u32,
+    private_pages_resident: u32,
+    shared_pages_resident: u32,
+    obj_id: u32,
+    depth: u32,
+    address: u64,
+    size: u64,
+}
+
+#[repr(C)]
+struct ProcRegionWithPathInfo {
+    info: ProcRegionInfo,
+    vip: libc::vnode_info_path,
+}
+
+pub struct Region {
+    pub start: u64,
+    pub end: u64,
+    /// Darwin VM_PROT bits (read 1, write 2, execute 4).
+    pub prot: u32,
+    /// Mapped shared (inherited as shared by fork children).
+    pub shared: bool,
+    /// File offset of `start`, for file-backed regions.
+    pub offset: u64,
+    /// The backing file, if any: host path, device and inode.
+    pub file: Option<(PathBuf, u64, u64)>,
+    /// Darwin's page counts of the whole entry, which clipping keeps.
+    pub usage: Usage,
+}
+
+/// What Darwin counts of a VM map entry's pages (`proc_regioninfo`: the
+/// extended walk of `vm_map_region_walk` over the entry's pages and the
+/// top walk of its objects), in pages of the map.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// Maximum Darwin VM_PROT bits.
+    pub max_prot: u32,
+    /// `mlock`ed (wired by the user).
+    pub wired: bool,
+    pub resident: u64,
+    /// Resident and modified.
+    pub dirtied: u64,
+    /// In the compressor.
+    pub swapped_out: u64,
+    /// Found in a shadow object no other entry references any more.
+    pub shared_now_private: u64,
+    /// Resident in the top object, when only this entry references it.
+    pub private_resident: u64,
+    /// `SM_*`.
+    pub share_mode: u32,
+    /// References to the entry's objects.
+    pub ref_count: u32,
+}
+
+impl Usage {
+    /// The part of an entry's counts `part` of its `whole` pages hold, in
+    /// proportion: Darwin does not count by address within an entry.
+    pub fn share(&self, part: u64, whole: u64) -> Usage {
+        let of = |n: u64| (n * part).checked_div(whole).unwrap_or(0);
+        Usage {
+            resident: of(self.resident),
+            dirtied: of(self.dirtied),
+            swapped_out: of(self.swapped_out),
+            shared_now_private: of(self.shared_now_private),
+            private_resident: of(self.private_resident),
+            ..*self
+        }
+    }
+
+    /// The counts of two adjacent entries reported as one, with the
+    /// first's sharing.
+    pub fn merge(&mut self, n: &Usage) {
+        self.resident += n.resident;
+        self.dirtied += n.dirtied;
+        self.swapped_out += n.swapped_out;
+        self.shared_now_private += n.shared_now_private;
+        self.private_resident += n.private_resident;
+        self.wired |= n.wired;
+    }
+}
+
+/// A raw VM map entry: bounds and Darwin VM tag.
+pub struct Entry {
+    pub start: u64,
+    pub end: u64,
+    pub tag: u32,
+}
+
+/// A VM map entry as a fork snapshot needs it.
+pub struct Info {
+    pub start: u64,
+    pub end: u64,
+    /// Darwin VM_PROT bits, current and maximum.
+    pub prot: u32,
+    pub max_prot: u32,
+    /// Inherited as shared by fork children (MAP_SHARED and the like).
+    pub shared: bool,
+    /// No memory behind it yet (`SM_EMPTY`): never touched.
+    pub empty: bool,
+    pub tag: u32,
+}
+
+pub const SM_COW: u32 = 1;
+pub const SM_PRIVATE: u32 = 2;
+pub const SM_EMPTY: u32 = 3;
+pub const SM_LARGE_PAGE: u32 = 8;
+
+/// The entry containing `addr`, or the next one above it (no path lookup).
+pub fn info_at(addr: u64) -> Option<Info> {
+    let mut r: ProcRegionInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<ProcRegionInfo>() as i32;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into r.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            PROC_PIDREGIONINFO,
+            addr,
+            (&mut r as *mut ProcRegionInfo).cast(),
+            size,
+        )
+    };
+    (n >= size).then(|| Info {
+        start: r.address,
+        end: r.address + r.size,
+        prot: r.protection,
+        max_prot: r.max_protection,
+        shared: r.inheritance == VM_INHERIT_SHARE,
+        empty: r.share_mode == SM_EMPTY && r.pages_resident == 0 && r.pages_swapped_out == 0,
+        tag: r.user_tag,
+    })
+}
+
+fn entry_info(addr: u64) -> Option<ProcRegionWithPathInfo> {
+    let mut r: ProcRegionWithPathInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<ProcRegionWithPathInfo>() as i32;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into r.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            PROC_PIDREGIONPATHINFO,
+            addr,
+            (&mut r as *mut ProcRegionWithPathInfo).cast(),
+            size,
+        )
+    };
+    (n >= size).then_some(r)
+}
+
+/// The VM map entry containing `addr`, or the next one above it, including
+/// the heap reference window's reservation.
+pub fn entry_at(addr: u64) -> Option<Entry> {
+    let r = entry_info(addr)?;
+    Some(Entry {
+        start: r.info.address,
+        end: r.info.address + r.info.size,
+        tag: r.info.user_tag,
+    })
+}
+
+/// The region containing `addr`, or the next one above it. Reserved pages
+/// of the heap reference window are not mapped as far as the guest can
+/// tell, so they are skipped.
+pub fn region_at(addr: u64) -> Option<Region> {
+    let mut at = addr;
+    let r = loop {
+        let r = entry_info(at)?;
+        if r.info.user_tag != super::window::TAG {
+            break r;
+        }
+        at = r.info.address + r.info.size;
+    };
+    // SAFETY: vip_path is 32x32 c_chars, NUL-terminated by the kernel.
+    let raw: &[u8; 1024] = unsafe { &*(r.vip.vip_path.as_ptr() as *const [u8; 1024]) };
+    let len = raw.iter().position(|&c| c == 0).unwrap_or(0);
+    let file = (len > 0).then(|| {
+        let st = &r.vip.vip_vi.vi_stat;
+        (
+            PathBuf::from(OsStr::from_bytes(&raw[..len])),
+            st.vst_dev as u32 as u64,
+            st.vst_ino,
+        )
+    });
+    Some(Region {
+        start: r.info.address,
+        end: r.info.address + r.info.size,
+        prot: r.info.protection,
+        shared: r.info.inheritance == VM_INHERIT_SHARE,
+        offset: r.info.offset,
+        file,
+        usage: Usage {
+            max_prot: r.info.max_protection,
+            wired: r.info.user_wired_count > 0,
+            resident: r.info.pages_resident.into(),
+            dirtied: r.info.pages_dirtied.into(),
+            swapped_out: r.info.pages_swapped_out.into(),
+            shared_now_private: r.info.pages_shared_now_private.into(),
+            private_resident: r.info.private_pages_resident.into(),
+            share_mode: r.info.share_mode,
+            ref_count: r.info.ref_count,
+        },
+    })
+}
+
+/// The shared regions overlapping `[lo, hi)`, clipped to it: the entries
+/// are walked without the path lookup (several microseconds each), which
+/// only the shared ones get.
+pub fn shared_regions(lo: u64, hi: u64) -> Vec<Region> {
+    let mut out = Vec::new();
+    let mut cur = lo;
+    while cur < hi {
+        let Some(i) = info_at(cur) else {
+            break;
+        };
+        if i.start >= hi {
+            break;
+        }
+        if i.shared && i.tag != super::window::TAG {
+            out.extend(regions(cur.max(i.start), i.end.min(hi)));
+        }
+        cur = i.end;
+    }
+    out
+}
+
+/// Regions overlapping `[lo, hi)`, clipped to it.
+pub fn regions(lo: u64, hi: u64) -> impl Iterator<Item = Region> {
+    let mut cur = lo;
+    std::iter::from_fn(move || {
+        if cur >= hi {
+            return None;
+        }
+        let mut r = region_at(cur)?;
+        if r.start >= hi {
+            return None;
+        }
+        if r.start < cur {
+            if r.file.is_some() {
+                r.offset += cur - r.start;
+            }
+            r.start = cur;
+        }
+        r.end = r.end.min(hi);
+        cur = r.end;
+        Some(r)
+    })
+}

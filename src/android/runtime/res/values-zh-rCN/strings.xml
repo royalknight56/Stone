@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save">保存</string>
+    <string name="retry">重试</string>
+    <string name="back">返回</string>
+    <string name="locale_title">应用语言</string>
+    <string name="locale_read_error">无法读取应用语言，请重试。</string>
+    <string name="locale_loading">正在读取应用语言…</string>
+    <string name="locale_save_error">无法保存应用语言。请重试。</string>
+    <string name="locale_follow_system">跟随系统语言</string>
+    <string name="locale_search">搜索语言</string>
+    <string name="locale_no_results">没有匹配的语言</string>
+    <string name="locale_saving">正在保存…</string>
+</resources>

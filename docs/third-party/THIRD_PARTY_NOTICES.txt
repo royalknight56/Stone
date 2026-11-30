@@ -1,0 +1,47 @@
+Stone third-party components
+============================
+
+This file identifies third-party code retained in the source tree or used by
+the documented build. Referenced license files and source notices remain
+authoritative. Source-tree paths are relative to the repository root.
+
+AIM ART patches
+  Purpose: base-relative 32-bit ART heap references.
+  License: Apache License 2.0, with original AOSP notices retained.
+  Notices: oss/aim-art/LICENSE and oss/aim-art/NOTICE.
+  Revisions and upstream: oss/aim-art/README.stone.md.
+
+AIM Darwin loader, Binder daemon, image extractor, GLES bridge and Gralloc5 mapper
+  Purpose: prepare Android images, run Android ARM64 ELF, provide Binder IPC,
+  forward Android EGL/GLES calls to an external macOS ANGLE build, and map
+  shared buffers supplied by the Gralloc5 allocator.
+  License: Apache License 2.0, with separate notices for Khronos, ANGLE,
+  and MoltenVK material.
+  Notices: oss/aim-darwin/LICENSE, oss/aim-darwin/NOTICE, and
+  oss/aim-darwin/THIRD_PARTY_NOTICES.md.
+  Revisions and upstream: oss/aim-darwin/README.stone.md.
+  Stone adapts Darwin fork and exec descriptor handling, Linux guest x18
+  translation, native Binder service lookup, isolated service rendezvous and
+  socket metadata, and Gralloc5 buffer allocation for the APK launcher.
+
+erofs-utils compact index lookup
+  Purpose: C++ adaptation in src/macos/art-probe/Erofs.cpp.
+  License: Apache License 2.0.
+  Notices and source revision: oss/erofs-utils/LICENSE and oss/erofs-utils/NOTICE.
+
+miniz 3.1.2
+  Purpose: ZIP/APEX extraction and CRC verification in the ART probe.
+  License: MIT.
+  Source, hashes and build configuration: oss/miniz/README.stone.md.
+  Notice: oss/miniz/LICENSE.
+
+ANGLE runtime
+  Purpose: optional macOS ARM64 EGL/GLES rendering with Metal.
+  Supply an external ANGLE build. Follow its license and dependency notices
+  when redistributing it. See docs/third-party/angle.md.
+
+Android image components
+  The Android framework, system fonts, Conscrypt, native libraries, and
+  dependencies come from the user-supplied image. The ART build uses pinned
+  AOSP sources and the AIM patches. Preserve upstream licenses and notices
+  when redistributing any image or rebuilt libraries.

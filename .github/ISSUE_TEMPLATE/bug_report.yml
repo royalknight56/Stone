@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a macOS build, runtime, or APK compatibility problem.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow the [contribution guide](https://github.com/royalknight56/Stone/blob/main/CONTRIBUTING.md) and search existing issues before submitting. Remove credentials and private app data from logs and screenshots.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps and actual behavior
+      description: Include the smallest steps, the launch or build command, and how often the problem occurs.
+      placeholder: |
+        1. Open the App Library or run the command.
+        2. Import or launch the APK.
+        3. Describe what appears or fails.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe the outcome and the last working commit, if known.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version, build, and Mac chip
+      description: Use sw_vers for the version and build.
+      placeholder: macOS version and build, Apple M-series chip
+    validations:
+      required: true
+  - type: input
+    id: stone-version
+    attributes:
+      label: Stone commit and build configuration
+      placeholder: Commit SHA, Debug or Release
+    validations:
+      required: true
+  - type: textarea
+    id: apk-and-image
+    attributes:
+      label: APK and Android image
+      description: For runtime issues, provide the APK source, package name, version, and native ABI. Include the Android image revision and ABI and say whether a fresh profile reproduces the issue.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Include the first error and nearby lines. For build issues, include the relevant Apple Clang, Swift, CMake, SDK, NDK, JDK, or Rust versions.
+    validations:
+      required: false

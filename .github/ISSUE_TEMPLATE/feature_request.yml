@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a feature or improvement for Stone on macOS.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues and read the [Stone documentation](https://github.com/royalknight56/Stone/blob/main/docs/README.md) before submitting.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case
+      description: Describe the task and what Stone currently lacks to complete it.
+    validations:
+      required: true
+  - type: textarea
+    id: desired-behavior
+    attributes:
+      label: Desired behavior
+      description: Describe the expected outcome and how it can be verified.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Supporting information
+      description: Include related issues, alternatives, APK samples, Android APIs, screenshots, or measurements as applicable.
+    validations:
+      required: false
