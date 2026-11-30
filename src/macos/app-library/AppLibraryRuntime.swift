@@ -2,6 +2,7 @@ import Foundation
 
 struct AppLibraryRuntime: Decodable, Sendable {
     let aapt2: URL
+    var python: URL { configuration.python.url }
     private let configuration: Configuration
 
     init(from decoder: any Decoder) throws {
@@ -31,7 +32,6 @@ struct AppLibraryRuntime: Decodable, Sendable {
         onExit: (@Sendable (Int32) -> Void)? = nil
     ) throws -> Process {
         let files = FileManager.default
-        let python = configuration.python.url
         let runner = configuration.runner.url
         guard files.isExecutableFile(atPath: python.path) else {
             throw RuntimeError.unavailable(python)

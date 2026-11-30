@@ -1,0 +1,24 @@
+[
+  {
+    "packageName": "tv.danmaku.bili",
+    "name": "哔哩哔哩",
+    "summary": "视频、番剧、直播和弹幕互动",
+    "versionName": "9.21.0",
+    "versionCode": 9210300,
+    "downloadURL": "https://dl.hdslb.com/mobile/latest/android64/iBiliPlayer-bili.apk",
+    "sha256": "7e42d4ac53c9df36eddf570eb610be63bb089fe4e39b16970d2df307e5f1991a",
+    "size": 252981571,
+    "sourceURL": "https://app.bilibili.com/"
+  },
+  {
+    "packageName": "com.tencent.mm",
+    "name": "微信",
+    "summary": "消息、语音通话、视频通话和朋友圈",
+    "versionName": "8.0.80",
+    "versionCode": 3220,
+    "downloadURL": "https://dldir1v6.qq.com/weixin/android/weixin8080android3220_0x28005032_arm64.apk",
+    "sha256": "9d9b6c516e8e07e437c81485fde21fe13ce4f61b37d19e793fff40c71be39c0e",
+    "size": 286319384,
+    "sourceURL": "https://weixin.qq.com/"
+  }
+]

@@ -6,7 +6,7 @@ Stone runs Android APKs in separate macOS windows on Apple silicon. It uses Andr
 
 1. Follow the [source build guide](docs/development/build.md) to prepare the Android 16 image, build ART, and build Stone.
 2. Open `bin/macos-arm64/Debug/Stone.app`. Stone opens directly to the APK library.
-3. Choose **Import APK** to add a standalone APK. Click **Open** on its row to launch it.
+3. Search the **App Market** and click **Download & Import**, or choose **Import APK** to add a local APK. Click **Open** on its row to launch it.
 
 The build guide includes a signed click counter APK for checking that the Android window opens and responds to input. For direct launches, use the [command-line runner](docs/usage.md#run-an-apk-from-terminal).
 

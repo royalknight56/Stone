@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 private let usesChinese = Locale.preferredLanguages.first?.split(separator: "-").first == "zh"
 
-private func text(_ chinese: String, _ english: String) -> String {
+func text(_ chinese: String, _ english: String) -> String {
     usesChinese ? chinese : english
 }
 
@@ -60,10 +60,15 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
     private var isImporting = false
     private var isChoosingAPK = false
     private var loadError: String?
+    private var didRequestMarket = false
+    private var marketDownload: String?
 
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 470),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
+    private let navigation = NSSegmentedControl()
+    private let libraryView = NSView()
+    private let marketView = AppMarketView()
     private let table = NSTableView()
     private let scroller = NSScrollView()
     private let countLabel = NSTextField(labelWithString: "")
@@ -74,6 +79,10 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
     private let importButton = NSButton()
     private let importMenuItem = NSMenuItem()
     private var importTitle: String { text("导入 APK", "Import APK") }
+    private var marketSelected: Bool { navigation.selectedSegment == 1 }
+    private var canImport: Bool {
+        !isLoading && !isImporting && !isChoosingAPK && marketDownload == nil && runtime != nil
+    }
 
     init(store: AppLibraryStore) {
         self.store = store
@@ -121,6 +130,41 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
         window.isReleasedWhenClosed = false
         let content = NSView()
         window.contentView = content
+
+        navigation.segmentCount = 2
+        navigation.setLabel(text("应用库", "Library"), forSegment: 0)
+        navigation.setLabel(text("应用市场", "App Market"), forSegment: 1)
+        navigation.selectedSegment = 0
+        navigation.target = self
+        navigation.action = #selector(selectSection)
+        navigation.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(navigation)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(divider)
+
+        marketView.isHidden = true
+        marketView.refreshCatalog = { [weak self] in self?.loadMarket(refresh: true) }
+        marketView.actionsForApp = { [weak self] app in self?.marketActions(for: app) ?? [] }
+        for view in [libraryView, marketView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+                view.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+                view.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 15),
+                view.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            navigation.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            navigation.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            divider.topAnchor.constraint(equalTo: navigation.bottomAnchor, constant: 10),
+            divider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
 
         countLabel.font = .systemFont(ofSize: 22, weight: .semibold)
         countLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
@@ -184,20 +228,50 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
         layout.alignment = .leading
         layout.spacing = 14
         layout.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(layout)
+        libraryView.addSubview(layout)
         NSLayoutConstraint.activate([
-            layout.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            layout.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            layout.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            layout.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            layout.leadingAnchor.constraint(equalTo: libraryView.leadingAnchor),
+            layout.trailingAnchor.constraint(equalTo: libraryView.trailingAnchor),
+            layout.topAnchor.constraint(equalTo: libraryView.topAnchor),
+            layout.bottomAnchor.constraint(equalTo: libraryView.bottomAnchor),
             header.widthAnchor.constraint(equalTo: layout.widthAnchor),
             body.widthAnchor.constraint(equalTo: layout.widthAnchor),
             noticeRow.widthAnchor.constraint(equalTo: layout.widthAnchor),
         ])
     }
 
+    @objc private func selectSection() {
+        libraryView.isHidden = marketSelected
+        marketView.isHidden = !marketSelected
+        if marketSelected && !didRequestMarket && !isLoading { loadMarket() }
+    }
+
+    private func loadMarket(refresh: Bool = false) {
+        guard !marketView.isLoading else { return }
+        guard let runtime else {
+            if let loadError { marketView.showFailure(loadError) }
+            if refresh { loadLibrary() }
+            return
+        }
+        didRequestMarket = true
+        marketView.beginLoading(featured: (try? AppMarket.featured()) ?? [])
+        let locale = (Locale.preferredLanguages.first ?? "en").replacingOccurrences(of: "_", with: "-")
+        let cacheKey = locale.replacingOccurrences(of: "[^A-Za-z0-9-]", with: "-", options: .regularExpression)
+        let cache = store.root.appendingPathComponent("Market", isDirectory: true)
+            .appendingPathComponent("catalog-\(cacheKey).json")
+        let market = AppMarket(python: runtime.python)
+        Task { [weak self] in
+            do {
+                let result = try await market.load(cache: cache, locale: locale, refresh: refresh)
+                self?.marketView.showCatalog(result)
+            } catch {
+                self?.marketView.showFailure(error.localizedDescription)
+            }
+        }
+    }
+
     @objc private func loadLibrary() {
-        guard !isLoading, !isImporting else { return }
+        guard !isLoading, !isImporting, marketDownload == nil else { return }
         isLoading = true
         loadError = nil
         updateWindow()
@@ -219,6 +293,7 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
                     if self.loadError == nil { self.loadError = error.localizedDescription }
                 }
                 self.updateWindow()
+                if self.marketSelected && !self.didRequestMarket { self.loadMarket() }
             }
         }
     }
@@ -238,9 +313,8 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
     }
 
     private func setImportControls() {
-        let available = !isLoading && !isImporting && !isChoosingAPK && runtime != nil
-        importButton.isEnabled = available
-        importMenuItem.isEnabled = available
+        importButton.isEnabled = canImport
+        importMenuItem.isEnabled = canImport
         importButton.title = isImporting ? text("正在导入…", "Importing…") : importTitle
         importProgress.isHidden = !isImporting
         if isImporting {
@@ -248,10 +322,11 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
         } else {
             importProgress.stopAnimation(nil)
         }
+        marketView.reloadActions()
     }
 
     @objc private func chooseAPK() {
-        guard !isLoading, !isImporting, !isChoosingAPK, let runtime else { return }
+        guard canImport, let runtime else { return }
         let panel = NSOpenPanel()
         panel.title = importTitle
         panel.prompt = text("导入", "Import")
@@ -286,21 +361,61 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
                 self.isImporting = false
                 switch imported {
                 case let .success((app, refreshed)):
-                    switch refreshed {
-                    case let .success(apps):
-                        self.apps = apps
-                        self.loadError = nil
-                    case let .failure(error):
-                        self.apps.append(app)
-                        self.loadError = error.localizedDescription
-                    }
-                    self.updateWindow()
+                    self.showImportedApp(app, refreshed: refreshed)
                 case let .failure(error):
                     self.setImportControls()
                     self.showAlert(text("导入失败", "Import failed"), detail: error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func showImportedApp(_ app: LibraryApp, refreshed: Result<[LibraryApp], Error>) {
+        switch refreshed {
+        case .success(let apps):
+            self.apps = apps
+            loadError = nil
+        case .failure(let error):
+            apps.append(app)
+            loadError = error.localizedDescription
+        }
+        updateWindow()
+    }
+
+    @objc private func downloadMarketApp(_ sender: NSButton) {
+        guard canImport, let runtime, let id = sender.identifier?.rawValue,
+              let app = marketView.app(withID: id), !apps.contains(where: { $0.id == id }) else { return }
+        marketDownload = id
+        setImportControls()
+        let store = self.store
+        let market = AppMarket(python: runtime.python)
+        Task { [weak self] in
+            do {
+                let imported = try await market.downloadAndImport(app, into: store, aapt2: runtime.aapt2)
+                let refreshed = await Task.detached(priority: .userInitiated) {
+                    Result { try store.apps() }
+                }.value
+                guard let self else { return }
+                self.marketDownload = nil
+                self.showImportedApp(imported, refreshed: refreshed)
+            } catch {
+                guard let self else { return }
+                self.marketDownload = nil
+                self.setImportControls()
+                self.showAlert(text("下载失败", "Download failed"), detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private func marketActions(for app: MarketApp) -> [NSView] {
+        if let installed = apps.first(where: { $0.id == app.id }) {
+            return launchControls(for: installed)
+        }
+        let title = marketDownload == app.id ? text("正在下载…", "Downloading…") : text("下载并导入", "Download & Import")
+        let button = rowButton(title, action: #selector(downloadMarketApp), id: app.id)
+        button.setAccessibilityLabel("\(title) \(app.name)")
+        button.isEnabled = canImport
+        return [button]
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -333,30 +448,8 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
         identity.alignment = .leading
         identity.spacing = 3
 
-        var controls = [NSView]()
-        let open = rowButton(text("打开", "Open"), action: #selector(openAPK), app: app)
-        open.setAccessibilityLabel(text("打开 \(app.name)", "Open \(app.name)"))
-        open.isEnabled = runtime != nil && !isLoading
-        switch launches[app.id] {
-        case .starting?:
-            open.title = text("正在启动…", "Starting…")
-            open.setAccessibilityLabel(open.title)
-            open.isEnabled = false
-        case .running?:
-            open.title = text("运行中", "Running")
-            open.setAccessibilityLabel(open.title)
-            open.isEnabled = false
-        case .failed?:
-            let failure = rowButton(text("启动失败", "Launch failed"), action: #selector(showLaunchFailure), app: app)
-            failure.bezelStyle = .inline
-            controls.append(failure)
-        case nil:
-            break
-        }
-        controls.append(open)
-
         let cell = NSView()
-        let layout = NSStackView(views: [icon, identity, NSView()] + controls)
+        let layout = NSStackView(views: [icon, identity, NSView()] + launchControls(for: app))
         layout.alignment = .centerY
         layout.spacing = 10
         layout.translatesAutoresizingMaskIntoConstraints = false
@@ -377,9 +470,32 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
         return cell
     }
 
-    private func rowButton(_ title: String, action: Selector, app: LibraryApp) -> NSButton {
+    private func launchControls(for app: LibraryApp) -> [NSView] {
+        let open = rowButton(text("打开", "Open"), action: #selector(openAPK), id: app.id)
+        open.setAccessibilityLabel(text("打开 \(app.name)", "Open \(app.name)"))
+        open.isEnabled = runtime != nil && !isLoading
+        switch launches[app.id] {
+        case .starting?:
+            open.title = text("正在启动…", "Starting…")
+            open.setAccessibilityLabel(open.title)
+            open.isEnabled = false
+        case .running?:
+            open.title = text("运行中", "Running")
+            open.setAccessibilityLabel(open.title)
+            open.isEnabled = false
+        case .failed?:
+            let failure = rowButton(text("启动失败", "Launch failed"), action: #selector(showLaunchFailure), id: app.id)
+            failure.bezelStyle = .inline
+            return [failure, open]
+        case nil:
+            break
+        }
+        return [open]
+    }
+
+    private func rowButton(_ title: String, action: Selector, id: String) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
-        button.identifier = NSUserInterfaceItemIdentifier(app.id)
+        button.identifier = NSUserInterfaceItemIdentifier(id)
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         return button
@@ -422,6 +538,7 @@ private final class AppLibraryController: NSObject, NSApplicationDelegate, NSTab
     private func reloadRow(_ id: String) {
         guard let row = apps.firstIndex(where: { $0.id == id }) else { return }
         table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+        marketView.reloadActions(for: id)
     }
 
     @objc private func showLaunchFailure(_ sender: NSButton) {

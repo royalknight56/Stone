@@ -16,6 +16,14 @@ open -n "$PWD/bin/macos-arm64/Debug/Stone.app" --args \
 
 The app bundle uses the runtime paths supplied at build time. For WebView and GPU setup, see the [optional graphics and WebView build](development/build.md#graphics-and-webview).
 
+## App Market
+
+Select **App Market** in the Stone window. Search by app name, package name, or summary. Click **Download & Import** to add an app to your library. When the import completes, click **Open** in either tab to start its native ART session.
+
+Stone uses the [F-Droid signed repository index](https://f-droid.org/en/docs/All_our_APIs/#the-repo-index) and caches the app list locally. The first catalog load can take longer than later loads. Use **Refresh** to check for a newer catalog. **Featured** lists selected standalone APKs from publisher sites. Stone downloads each APK from its source and checks its size, SHA-256, package name, and version before importing. Featured entries are tied to a verified publisher version. If the publisher replaces a download, the entry needs an updated checksum.
+
+The market targets standalone APKs for Android 16, with `arm64-v8a` support for apps that contain native libraries. Runtime behavior depends on the Android services each app uses.
+
 ## Run an APK from Terminal
 
 From the repository root, after [building Stone](development/build.md), run the button fixture with the window helper inside `Stone.app`. For another APK, change `--apk` and the window title.

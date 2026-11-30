@@ -11,6 +11,13 @@ struct LibraryApp: Codable, Identifiable, Sendable {
 }
 
 struct AppLibraryStore: Sendable {
+    struct APKExpectation: Sendable {
+        let packageName: String
+        let versionCode: Int
+        let sha256: String
+        let size: Int
+    }
+
     let root: URL
 
     init(root: URL) {
@@ -44,7 +51,7 @@ struct AppLibraryStore: Sendable {
         }
     }
 
-    func importAPK(_ source: URL, aapt2: URL) throws -> LibraryApp {
+    func importAPK(_ source: URL, aapt2: URL, expecting expected: APKExpectation? = nil) throws -> LibraryApp {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         guard source.isFileURL, try isRegularFile(source) else { throw StoreError.invalidSource }
@@ -62,7 +69,10 @@ struct AppLibraryStore: Sendable {
         try files.copyItem(at: source, to: stagedAPK)
         guard try isRegularFile(stagedAPK) else { throw StoreError.invalidSource }
         try files.setAttributes([.posixPermissions: 0o400], ofItemAtPath: stagedAPK.path)
-        let app = try Self.inspect(stagedAPK, aapt2: aapt2)
+        if let expected {
+            try Self.verifyContents(stagedAPK, expecting: expected)
+        }
+        let app = try Self.inspect(stagedAPK, aapt2: aapt2, expecting: expected)
         let metadata = try JSONEncoder().encode(app)
         try metadata.write(to: staging.appendingPathComponent("app.json"), options: .atomic)
 
@@ -101,11 +111,25 @@ struct AppLibraryStore: Sendable {
         return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
-    private static func inspect(_ apk: URL, aapt2: URL) throws -> LibraryApp {
+    private static func verifyContents(_ apk: URL, expecting expected: APKExpectation) throws {
+        guard try apk.resourceValues(forKeys: [.fileSizeKey]).fileSize == expected.size else {
+            throw StoreError.catalogChecksumMismatch
+        }
+        let file = try FileHandle(forReadingFrom: apk)
+        defer { try? file.close() }
+        var hasher = SHA256()
+        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard digest == expected.sha256.lowercased() else { throw StoreError.catalogChecksumMismatch }
+    }
+
+    private static func inspectOutput(_ apk: URL, aapt2: URL, options: [String]) throws -> String {
         let process = Process()
         let output = Pipe()
         process.executableURL = aapt2
-        process.arguments = ["dump", "badging", apk.path]
+        process.arguments = ["dump"] + options + [apk.path]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do { try process.run() }
@@ -119,8 +143,11 @@ struct AppLibraryStore: Sendable {
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw StoreError.invalidAPK }
+        return String(decoding: badging, as: UTF8.self)
+    }
 
-        let lines = badging.split(separator: 10).map { String(decoding: $0, as: UTF8.self) }
+    private static func inspect(_ apk: URL, aapt2: URL, expecting expected: APKExpectation?) throws -> LibraryApp {
+        let lines = try inspectOutput(apk, aapt2: aapt2, options: ["badging"]).split(separator: "\n")
         let packagePrefix = "package: name='"
         guard let package = lines.first, package.hasPrefix(packagePrefix),
               let end = package.dropFirst(packagePrefix.count).firstIndex(of: "'") else {
@@ -133,6 +160,16 @@ struct AppLibraryStore: Sendable {
         }
         guard lines.contains(where: { $0.hasPrefix("launchable-activity: name='") }) else {
             throw StoreError.missingLauncher
+        }
+
+        if let expected {
+            let versionCode = package.range(of: " versionCode='").flatMap {
+                package[$0.upperBound...].split(separator: "'", maxSplits: 1).first.flatMap { Int($0) }
+            }
+            guard packageName == expected.packageName, versionCode == expected.versionCode else {
+                throw StoreError.catalogIdentityMismatch
+            }
+            try checkRuntimeCompatibility(apk, aapt2: aapt2, badging: lines)
         }
 
         let version = package.range(of: " versionName='").flatMap { start -> String? in
@@ -154,6 +191,34 @@ struct AppLibraryStore: Sendable {
         return LibraryApp(packageName: packageName, name: label ?? defaultLabel ?? packageName, versionName: version)
     }
 
+    private static func checkRuntimeCompatibility(_ apk: URL, aapt2: URL, badging: [Substring]) throws {
+        let androidAPI = 36
+        for line in badging {
+            if line.hasPrefix("minSdkVersion:'") || line.hasPrefix("sdkVersion:'") {
+                guard let value = line.split(separator: "'").dropFirst().first.flatMap({ Int($0) }), value <= androidAPI else {
+                    throw StoreError.incompatibleAPK
+                }
+            } else if line.hasPrefix("maxSdkVersion:'"),
+                      let value = line.split(separator: "'").dropFirst().first.flatMap({ Int($0) }), value < androidAPI {
+                throw StoreError.incompatibleAPK
+            } else if line.hasPrefix("native-code:"), !line.split(separator: " ").contains("'arm64-v8a'") {
+                throw StoreError.incompatibleAPK
+            }
+        }
+
+        let manifest = try inspectOutput(apk, aapt2: aapt2, options: ["xmltree", "--file", "AndroidManifest.xml"])
+        let needsSplit = manifest.split(separator: "\n").contains { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("E: uses-split ") { return true }
+            guard line.hasPrefix("A: "), let equals = line.firstIndex(of: "=") else { return false }
+            let attribute = line[..<equals]
+            let value = line[line.index(after: equals)...]
+            if attribute.contains(":isSplitRequired(") && (value == "true" || value == "0xffffffff") { return true }
+            return attribute.contains(":requiredSplitTypes(") && !value.hasPrefix("\"\"")
+        }
+        if needsSplit { throw StoreError.splitAPK }
+    }
+
     private static func cleaned(_ field: Substring) -> String? {
         let text = field.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
@@ -167,6 +232,7 @@ struct AppLibraryStore: Sendable {
 
     private enum StoreError: LocalizedError {
         case invalidSource, invalidAPK, splitAPK, missingLauncher, invalidLibrary, toolUnavailable, alreadyImported(String)
+        case catalogChecksumMismatch, catalogIdentityMismatch, incompatibleAPK
 
         var errorDescription: String? {
             switch self {
@@ -177,6 +243,9 @@ struct AppLibraryStore: Sendable {
             case .invalidLibrary: return "An entry in the Stone app library is invalid."
             case .toolUnavailable: return "Could not start aapt2 to read the APK."
             case .alreadyImported(let name): return "\(name) is already in the app library."
+            case .catalogChecksumMismatch: return "The downloaded file differs from the published APK."
+            case .catalogIdentityMismatch: return "The APK package or version differs from the catalog."
+            case .incompatibleAPK: return "The APK requires a different Android version or CPU architecture."
             }
         }
     }

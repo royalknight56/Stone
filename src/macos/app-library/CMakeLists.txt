@@ -71,24 +71,28 @@ file(GENERATE OUTPUT "${runtime_config}" CONTENT "${runtime}\n")
 set(output_dir "${stone_root}/bin/macos-arm64/$<CONFIG>")
 set(bundle_dir "${output_dir}/Stone.app")
 set(bundle_resources "${bundle_dir}/Contents/Resources")
+set(market_catalog "${stone_root}/tools/macos/market_catalog.py")
+set(featured_apps "${CMAKE_CURRENT_SOURCE_DIR}/FeaturedMarketApps.json")
 
 add_subdirectory(../apk-window "${CMAKE_CURRENT_BINARY_DIR}/apk-window")
 set_target_properties(StoneMacApkWindow PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${bundle_dir}/Contents/Helpers")
 
 add_executable(Stone MACOSX_BUNDLE
-    AppLibrary.swift AppLibraryStore.swift AppLibraryRuntime.swift)
+    AppLibrary.swift AppLibraryStore.swift AppLibraryRuntime.swift AppMarket.swift AppMarketView.swift)
 add_dependencies(Stone StoneMacApkWindow)
 target_compile_options(Stone PRIVATE -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/ModuleCache")
 target_link_libraries(Stone PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
 set_target_properties(Stone PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.trebledot.stone.applibrary"
     MACOSX_BUNDLE_BUNDLE_NAME "Stone"
-    LINK_DEPENDS "${runtime_config}"
+    LINK_DEPENDS "${runtime_config};${market_catalog};${featured_apps}"
     Swift_COMPILATION_MODE singlefile
     RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 add_custom_command(TARGET Stone POST_BUILD
-    BYPRODUCTS "${bundle_resources}/StoneRuntime.json"
+    BYPRODUCTS "${bundle_resources}/StoneRuntime.json" "${bundle_resources}/market_catalog.py"
+               "${bundle_resources}/FeaturedMarketApps.json"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${bundle_resources}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${runtime_config}" "${bundle_resources}/StoneRuntime.json"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${runtime_config}" "${market_catalog}" "${featured_apps}"
+            "${bundle_resources}"
     VERBATIM)
